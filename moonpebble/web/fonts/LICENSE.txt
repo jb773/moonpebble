@@ -1,0 +1,7 @@
+Fonts bundled with Moonpebble, all under the SIL Open Font License 1.1 (the license texts are in licenses/):
+
+  Inter (inter-400/700.woff2) and Archivo (archivo-*.woff2): copied from Dawarich.
+    Inter: https://github.com/rsms/inter  Archivo: https://github.com/Omnibus-Type/Archivo
+  Roboto, IBM Plex Sans, Atkinson Hyperlegible, Manrope, DM Sans, Plus Jakarta Sans, Figtree, Outfit:
+    the Latin and Latin Extended files of the Fontsource packages (https://fontsource.org),
+    chosen in Settings -> General -> Appearance.

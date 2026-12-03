@@ -1,0 +1,2 @@
+air-datepicker 3.6.0, by Timofey Marochkin, MIT License.
+https://github.com/t1m0n/air-datepicker

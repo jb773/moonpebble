@@ -1,0 +1,13 @@
+upstream/
+data/
+*.exe
+tools/demo/out/
+
+# Local tooling and scratch output
+node_modules/
+Thumbs.db
+*.log
+
+# Dark screenshots are held back until they are ready to publish
+docs/screenshots/*.webp
+!docs/screenshots/*-light.webp

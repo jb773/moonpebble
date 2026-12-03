@@ -1,0 +1,40 @@
+name: Moonpebble
+version: "0.4.0"
+slug: moonpebble
+description: Lightweight location history for Home Assistant. Map, timeline, places, and imports from Google, GPX, OwnTracks and more.
+url: https://github.com/jb773/moonpebble
+arch:
+  - amd64
+  - aarch64
+  - armv7
+init: false
+startup: application
+boot: auto
+# Opens in the HA sidebar; HA handles login (and tells us who is looking),
+# so the app itself has none.
+ingress: true
+ingress_port: 3581
+panel_icon: mdi:map-marker-path
+panel_title: Location
+# Lets the add-on read person/zone states, see which HA users are admins,
+# and publish sensors.
+homeassistant_api: true
+# /share/moonpebble is a watched import folder (reachable over Samba).
+# The HA config folder is mapped only to drop the dashboard cards into
+# www/moonpebble/.
+map:
+  - share:rw
+  - homeassistant_config:rw
+# Uses the Mosquitto add-on, when installed, for MQTT-discovery entities.
+services:
+  - mqtt:want
+watchdog: http://[HOST]:[PORT:3581]/healthz
+# Direct LAN access is off by default; set a host port in the add-on's
+# Network section to open it (no login there, so only on a trusted LAN).
+ports:
+  3581/tcp: null
+ports_description:
+  3581/tcp: Direct web UI (no login; LAN only)
+# Nothing to set here: everything is in the app, under Settings.
+options: {}
+schema: {}

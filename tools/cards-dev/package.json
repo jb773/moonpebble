@@ -1,0 +1,8 @@
+{
+  "name": "moonpebble-cards-harness",
+  "private": true,
+  "description": "A fake Home Assistant page for developing the dashboard cards against real Moonpebble data.",
+  "type": "module",
+  "scripts": { "prepare-harness": "node make.mjs" },
+  "devDependencies": { "@mdi/js": "^7.4.47", "leaflet": "^1.9.4" }
+}

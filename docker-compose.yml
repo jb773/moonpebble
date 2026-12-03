@@ -1,0 +1,26 @@
+# Standalone (not an HA add-on). Needs a Home Assistant long-lived access
+# token (Profile -> Security -> Long-lived access tokens).
+services:
+  moonpebble:
+    build: ./moonpebble
+    image: moonpebble:local
+    container_name: moonpebble
+    restart: unless-stopped
+    ports:
+      - "3581:3581"
+    volumes:
+      - ./data:/data
+    environment:
+      HA_URL: http://homeassistant.local:8123
+      HA_TOKEN: ${HA_TOKEN}
+      # TRACKED_ENTITIES: person.me,person.partner   # default: every person.*
+      # PUBLISH_SENSORS: "true"
+      # TZ: Europe/Berlin                             # default: HA's time zone
+      # GEOCODER: photon                              # photon, nominatim or none
+      # GEOCODER_URL: http://photon.lan:2322          # self-hosted geocoder
+      # WATCH_DIR: /data/import                       # watched import folder
+    deploy:
+      resources:
+        limits:
+          memory: 96M
+          cpus: "0.50"

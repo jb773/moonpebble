@@ -1,0 +1,369 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Stats & insights: a lighter take on Dawarich's stats and insights pages.
+// One person, all their years or just one: distance by month, a calendar of active days, how
+// they moved, where they spent time, countries and cities, and a few records.
+
+type StatsPlace struct {
+	Name      string  `json:"name"`
+	Kind      string  `json:"kind"`
+	Visits    int     `json:"visits"`
+	DurationS int64   `json:"duration_s"`
+	Lat       float64 `json:"lat"`
+	Lon       float64 `json:"lon"`
+	Group     string  `json:"group,omitempty"`
+}
+
+// StatsGroup adds up the places of one group (every "Work" office, both homes)
+// and keeps each place's own share, so you see "at work" and which office.
+type StatsGroup struct {
+	Name      string       `json:"name"`
+	Visits    int          `json:"visits"`
+	DurationS int64        `json:"duration_s"`
+	Places    []StatsPlace `json:"places"`
+}
+
+type StatsMonth struct {
+	DistanceM float64 `json:"distance_m"`
+	Days      int     `json:"days"`
+	Visits    int     `json:"visits"`
+	MovingS   int64   `json:"moving_s"`
+}
+
+// StatsYear is one year of an all-time view.
+type StatsYear struct {
+	Year      int     `json:"year"`
+	DistanceM float64 `json:"distance_m"`
+	Days      int     `json:"days"`
+	Visits    int     `json:"visits"`
+	MovingS   int64   `json:"moving_s"`
+}
+
+type StatsMode struct {
+	Mode      string  `json:"mode"`
+	DistanceM float64 `json:"distance_m"`
+	DurationS int64   `json:"duration_s"`
+	Trips     int     `json:"trips"`
+}
+
+type StatsCount struct {
+	Name    string `json:"name"`
+	Country string `json:"country,omitempty"`
+	Days    int    `json:"days"`
+}
+
+type StatsRecord struct {
+	Label string  `json:"label"`
+	Date  string  `json:"date"`
+	Value float64 `json:"value"`
+	Unit  string  `json:"unit"`
+	Note  string  `json:"note,omitempty"`
+}
+
+type Stats struct {
+	Years   []int              `json:"years"`
+	Year    int                `json:"year"`
+	Totals  map[string]float64 `json:"totals"`
+	Months  [12]StatsMonth     `json:"months"`
+	ByYear  []StatsYear        `json:"by_year"` // every year with data, oldest first
+	Range   string             `json:"range"`   // "all" or the year
+	Days    map[string]float64 `json:"days"`    // date -> meters
+	Modes   []StatsMode        `json:"modes"`
+	Places  []StatsPlace       `json:"places"`
+	Groups  []StatsGroup       `json:"groups"`
+	Country []StatsCount       `json:"countries"`
+	Cities  []StatsCount       `json:"cities"`
+	Records []StatsRecord      `json:"records"`
+	Shares  map[string]int64   `json:"time_shares"` // home, work, other, moving, untracked seconds
+	Pending int                `json:"geocoding_pending"`
+}
+
+func (s *Server) years(u User) []int {
+	q, args := sourceFilter(`SELECT MIN(ts), MAX(ts) FROM points WHERE 1`, nil, u.AllSources())
+	var lo, hi *int64
+	s.st.db.QueryRow(q, args...).Scan(&lo, &hi)
+	if lo == nil || hi == nil {
+		return []int{}
+	}
+	loc := s.locNow()
+	var out []int
+	for y := time.Unix(*hi, 0).In(loc).Year(); y >= time.Unix(*lo, 0).In(loc).Year(); y-- {
+		out = append(out, y)
+	}
+	return out
+}
+
+func (s *Server) computeStats(u User, year int) Stats {
+	loc := s.locNow()
+	st := Stats{Years: s.years(u), Year: year, Totals: map[string]float64{}, Days: map[string]float64{}, Shares: map[string]int64{}}
+	from := time.Date(year, 1, 1, 0, 0, 0, 0, loc)
+	to := from.AddDate(1, 0, 0)
+	// Year 0 is all time: from the first year with data to the end of the last.
+	if year == 0 {
+		st.Range = "all"
+		if n := len(st.Years); n > 0 {
+			from = time.Date(st.Years[n-1], 1, 1, 0, 0, 0, 0, loc)
+			to = time.Date(st.Years[0]+1, 1, 1, 0, 0, 0, 0, loc)
+		} else {
+			from = time.Date(time.Now().In(loc).Year(), 1, 1, 0, 0, 0, 0, loc)
+			to = from.AddDate(1, 0, 0)
+		}
+	} else {
+		st.Range = strconv.Itoa(year)
+	}
+	yearAgg := map[int]*StatsYear{}
+	homeLat, homeLon, hasHome := s.home(u, loc, from)
+	zones := s.allZones()
+	// With a Home (or Work) group, "at home" means any place in it, so two homes count together.
+	// Without one, the old rule applies: near the home zone, or the most-stayed place.
+	homeGroup, workGroup := false, false
+	for _, z := range zones {
+		homeGroup = homeGroup || z.inGroup("home")
+		workGroup = workGroup || z.inGroup("work")
+	}
+	groupAgg := map[string]*StatsGroup{}
+	groupPlaces := map[string]map[string]*StatsPlace{}
+	modes := map[string]*StatsMode{}
+	places := map[string]*StatsPlace{}
+	countries, cities := map[string]map[string]bool{}, map[string]map[string]int64{}
+	cityCountry := map[string]string{}
+	var longestDay, longestTrip StatsRecord
+	mostPlaces := StatsRecord{Label: "Most places in a day", Unit: "places"}
+	for _, day := range s.dataDays(u, from, to, loc) {
+		d := cachedUserDay(s.st, u, day, loc, s.cfg.Timeline, zones)
+		date := day.Format("2006-01-02")
+		m := &st.Months[int(day.Month())-1]
+		if len(d.Track) == 0 && len(d.Entries) == 0 {
+			continue
+		}
+		ya := yearAgg[day.Year()]
+		if ya == nil {
+			ya = &StatsYear{Year: day.Year()}
+			yearAgg[day.Year()] = ya
+		}
+		ya.Days++
+		ya.DistanceM += d.DistanceM
+		m.Days++
+		m.DistanceM += d.DistanceM
+		st.Days[date] = d.DistanceM
+		if d.DistanceM > longestDay.Value {
+			longestDay = StatsRecord{Label: "Longest day", Date: date, Value: d.DistanceM, Unit: "m"}
+		}
+		visits := 0
+		var tracked int64
+		for _, e := range d.Entries {
+			tracked += e.End - e.Start
+			if e.Kind == "move" {
+				m.MovingS += e.End - e.Start
+				ya.MovingS += e.End - e.Start
+				st.Shares["moving"] += e.End - e.Start
+				if e.DistanceM > longestTrip.Value {
+					longestTrip = StatsRecord{Label: "Longest trip", Date: date, Value: e.DistanceM, Unit: "m", Note: e.Mode}
+				}
+				for _, sg := range e.Segments {
+					if sg.Mode == "stationary" {
+						continue
+					}
+					sm := modes[sg.Mode]
+					if sm == nil {
+						sm = &StatsMode{Mode: sg.Mode}
+						modes[sg.Mode] = sm
+					}
+					sm.DistanceM += sg.DistanceM
+					sm.DurationS += sg.End - sg.Start
+				}
+				if sm := modes[e.Mode]; sm != nil {
+					sm.Trips++
+				}
+				continue
+			}
+			visits++
+			name, kind := placeName(e)
+			a, pending := s.geo.Cached(e.Lat, e.Lon)
+			if pending {
+				st.Pending++
+			}
+			if a != nil {
+				if kind == "unknown" {
+					name, kind = a.Label, "address"
+				}
+				if a.Country != "" {
+					if countries[a.Country] == nil {
+						countries[a.Country] = map[string]bool{}
+					}
+					countries[a.Country][date] = true
+				}
+				if a.City != "" {
+					if cities[a.City] == nil {
+						cities[a.City] = map[string]int64{}
+					}
+					cities[a.City][date] += e.End - e.Start
+					cityCountry[a.City] = a.Country
+				}
+			}
+			atHome := hasHome && haversine(homeLat, homeLon, e.Lat, e.Lon) < 150
+			if homeGroup {
+				atHome = strings.EqualFold(e.Group, "home")
+			}
+			switch {
+			case atHome:
+				st.Shares["home"] += e.End - e.Start
+			case workGroup && strings.EqualFold(e.Group, "work"):
+				st.Shares["work"] += e.End - e.Start
+			default:
+				st.Shares["other"] += e.End - e.Start
+			}
+			if name == "Unknown place" {
+				continue
+			}
+			p := places[name]
+			if p == nil {
+				p = &StatsPlace{Name: name, Kind: kind, Lat: e.Lat, Lon: e.Lon}
+				places[name] = p
+			}
+			p.Visits++
+			p.DurationS += e.End - e.Start
+			if e.Group != "" {
+				p.Group = e.Group
+				key := strings.ToLower(e.Group)
+				g := groupAgg[key]
+				if g == nil {
+					g = &StatsGroup{Name: e.Group}
+					groupAgg[key] = g
+					groupPlaces[key] = map[string]*StatsPlace{}
+				}
+				g.Visits++
+				g.DurationS += e.End - e.Start
+				gp := groupPlaces[key][name]
+				if gp == nil {
+					gp = &StatsPlace{Name: name, Kind: kind, Lat: e.Lat, Lon: e.Lon, Group: e.Group}
+					groupPlaces[key][name] = gp
+				}
+				gp.Visits++
+				gp.DurationS += e.End - e.Start
+			}
+		}
+		m.Visits += visits
+		ya.Visits += visits
+		if float64(visits) > mostPlaces.Value {
+			mostPlaces.Value, mostPlaces.Date = float64(visits), date
+		}
+		end := day.AddDate(0, 0, 1)
+		if end.After(time.Now()) {
+			end = time.Now()
+		}
+		if gap := int64(end.Sub(day).Seconds()) - tracked; gap > 0 {
+			st.Shares["untracked"] += gap
+		}
+	}
+	for _, sm := range modes {
+		st.Modes = append(st.Modes, *sm)
+	}
+	sort.Slice(st.Modes, func(i, j int) bool { return st.Modes[i].DistanceM > st.Modes[j].DistanceM })
+	for _, p := range places {
+		st.Places = append(st.Places, *p)
+	}
+	sort.Slice(st.Places, func(i, j int) bool { return st.Places[i].DurationS > st.Places[j].DurationS })
+	for key, g := range groupAgg {
+		for _, gp := range groupPlaces[key] {
+			g.Places = append(g.Places, *gp)
+		}
+		sort.Slice(g.Places, func(i, j int) bool { return g.Places[i].DurationS > g.Places[j].DurationS })
+		st.Groups = append(st.Groups, *g)
+	}
+	sort.Slice(st.Groups, func(i, j int) bool { return st.Groups[i].DurationS > st.Groups[j].DurationS })
+	if st.Groups == nil {
+		st.Groups = []StatsGroup{}
+	}
+	st.Totals["places"] = float64(len(st.Places))
+	if len(st.Places) > 20 {
+		st.Places = st.Places[:20]
+	}
+	for y := range yearAgg {
+		st.ByYear = append(st.ByYear, *yearAgg[y])
+	}
+	sort.Slice(st.ByYear, func(i, j int) bool { return st.ByYear[i].Year < st.ByYear[j].Year })
+	if st.ByYear == nil {
+		st.ByYear = []StatsYear{}
+	}
+	for name, days := range countries {
+		st.Country = append(st.Country, StatsCount{Name: name, Days: len(days)})
+	}
+	sort.Slice(st.Country, func(i, j int) bool { return st.Country[i].Days > st.Country[j].Days })
+	for name, days := range cities {
+		n := 0
+		for _, secs := range days {
+			if secs >= s.cfg.CityMinSec {
+				n++
+			}
+		}
+		if n > 0 {
+			st.Cities = append(st.Cities, StatsCount{Name: name, Country: cityCountry[name], Days: n})
+		}
+	}
+	sort.Slice(st.Cities, func(i, j int) bool {
+		if st.Cities[i].Days != st.Cities[j].Days {
+			return st.Cities[i].Days > st.Cities[j].Days
+		}
+		return st.Cities[i].Name < st.Cities[j].Name
+	})
+	for _, m := range st.Months {
+		st.Totals["distance_m"] += m.DistanceM
+		st.Totals["days"] += float64(m.Days)
+		st.Totals["visits"] += float64(m.Visits)
+		st.Totals["moving_s"] += float64(m.MovingS)
+	}
+	st.Totals["countries"] = float64(len(st.Country))
+	st.Totals["cities"] = float64(len(st.Cities))
+	trips := 0
+	for _, t := range s.st.Trips(u.ID) {
+		if t.Start < to.Unix() && t.End >= from.Unix() {
+			trips++
+		}
+	}
+	st.Totals["trips"] = float64(trips)
+	for _, r := range []StatsRecord{longestDay, longestTrip, mostPlaces} {
+		if r.Value > 0 {
+			st.Records = append(st.Records, r)
+		}
+	}
+	if st.Modes == nil {
+		st.Modes = []StatsMode{}
+	}
+	if st.Places == nil {
+		st.Places = []StatsPlace{}
+	}
+	if st.Country == nil {
+		st.Country = []StatsCount{}
+	}
+	if st.Cities == nil {
+		st.Cities = []StatsCount{}
+	}
+	if st.Records == nil {
+		st.Records = []StatsRecord{}
+	}
+	return st
+}
+
+func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
+	u := s.userParam(r)
+	if u == nil {
+		httpErr(w, 400, fmt.Errorf("user required"))
+		return
+	}
+	// No year, or "all", is all time; a year narrows it.
+	year, err := strconv.Atoi(r.URL.Query().Get("year"))
+	if err != nil || year < 0 {
+		year = 0
+	}
+	writeJSON(w, s.computeStats(*u, year))
+}

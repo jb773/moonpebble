@@ -1,0 +1,2 @@
+network:
+  3581/tcp: Direct web UI (no login; LAN only)

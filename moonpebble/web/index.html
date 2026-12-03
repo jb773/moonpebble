@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en" data-theme="dawarich-dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Moonpebble</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<script>
+  // Theme before first paint: saved choice, else the OS (and so HA's "auto").
+  (function () {
+    var t = localStorage.getItem("bc.theme");
+    if (!t) t = matchMedia("(prefers-color-scheme: light)").matches ? "dawarich" : "dawarich-dark";
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="app.css">
+<!-- Dawarich's map stylesheets, as they are upstream (AGPL-3.0). -->
+<link rel="stylesheet" href="dw/air-datepicker.css">
+<link rel="stylesheet" href="dw/maps_maplibre.css">
+<link rel="stylesheet" href="dw/maps_maplibre_panel.css">
+<link rel="stylesheet" href="dw/maps_maplibre_replay.css">
+<link rel="stylesheet" href="dw/maps_maplibre_timeline_feed.css">
+<link rel="stylesheet" href="dw/maps_maplibre_timeline_rail.css">
+<link rel="stylesheet" href="components.css">
+<link rel="stylesheet" href="fork.css">
+<link rel="stylesheet" href="fonts.css">
+</head>
+<body>
+<div class="app">
+  <header class="navbar">
+    <div class="navbar-start">
+      <a class="brand" href="#map"><img class="brand__logo" src="icon.svg" alt="" width="28" height="28">moonpebble</a>
+
+      <button class="btn btn-ghost btn-sm btn-square" id="theme-toggle" title="Toggle theme" aria-label="Toggle theme"></button>
+    </div>
+    <nav class="navbar-center">
+      <a class="nav-link active" href="#map" data-nav="map">Map</a>
+      <a class="nav-link" href="#trips" data-nav="trips">Trips</a>
+      <a class="nav-link" href="#stats" data-nav="stats">Stats</a>
+      <details class="dropdown" id="data-menu">
+        <summary class="nav-link" data-nav="data">My data <span class="caret"></span></summary>
+        <ul class="menu dropdown-content">
+          <li><a href="#data/points">Points</a></li>
+          <li><a href="#data/places">Places</a></li>
+          <li><a href="#data/notes">Notes</a></li>
+          <li><a href="#data/imports">Imports</a></li>
+          <li><a href="#data/export">Export</a></li>
+          <li><a href="#data/people">People</a></li>
+        </ul>
+      </details>
+    </nav>
+    <div class="navbar-end">
+      <div class="ha-wrap" id="ha-wrap">
+        <button type="button" class="ha-btn" id="ha-pill" aria-haspopup="true" aria-expanded="false" aria-controls="ha-pop" title="Home Assistant"><span class="ha-btn__icon"></span></button>
+        <div class="ha-pop" id="ha-pop" hidden></div>
+      </div>
+      <a class="btn btn-ghost btn-sm btn-square" id="settings-link" href="#settings/general" aria-label="Settings" title="Settings"></a>
+      <details class="dropdown dropdown-end" id="help-menu">
+        <summary class="btn btn-ghost btn-sm btn-square" id="help-icon" aria-label="Help" title="Help"></summary>
+        <ul class="menu dropdown-content help-menu">
+          <li><button type="button" id="help-start">Getting started</button></li>
+          <li><button type="button" id="help-keys">Keyboard shortcuts <kbd class="kbd">?</kbd></button></li>
+          <li><a href="https://github.com/jb773/moonpebble" target="_blank" rel="noopener">Moonpebble on GitHub</a></li>
+        </ul>
+      </details>
+      <details class="dropdown dropdown-end" id="user-menu">
+        <summary class="user-button" aria-label="Whose history"></summary>
+        <div class="dropdown-content user-menu" id="user-list"></div>
+      </details>
+    </div>
+  </header>
+
+  <!-- ===================== MAP PAGE ===================== -->
+  <!-- Dawarich's map partial (map/maplibre/_map.html.erb): the map, then the
+       things floating on it as its siblings, then the side panel. -->
+  <div id="page-map" class="page">
+    <div class="map-wrap" id="map-wrap">
+      <div id="map" class="maps-maplibre-container"></div>
+
+      <div class="map-progress-badge" id="progress"><span class="map-progress-badge-dot"></span><span id="progress-text">Loading…</span></div>
+      <div class="map-toast-stack" id="toast-stack"></div>
+
+      <div class="replay-dock" id="replay-dock">
+        <a class="map-empty-state hidden" id="empty-state" href="javascript:void 0"><span id="empty-text">No data in this period</span><span class="map-empty-state-action" id="empty-action"></span></a>
+        <button type="button" class="map-range-statistics" id="range-stats" aria-expanded="false" title="Replay">
+          <span id="replay-tab-icon"></span><span id="range-stats-text" role="status" aria-live="polite">Loading…</span><span id="replay-tab-chevron"></span>
+        </button>
+        <div class="replay-panel hidden" id="replay-panel">
+          <button type="button" class="replay-close" id="replay-close" title="Close replay" aria-label="Close replay">&times;</button>
+          <div class="replay-controls-row">
+            <div class="replay-day-nav">
+              <div class="replay-day-info">
+                <span class="replay-day-display" id="replay-day-display">No data loaded</span>
+                <span class="replay-day-count" id="replay-day-count"></span>
+              </div>
+            </div>
+            <div class="replay-time-block">
+              <span class="replay-time-display" id="replay-time-display" aria-live="polite">--:--</span>
+              <span class="replay-what" id="replay-what"></span><small class="replay-extra" id="replay-extra"></small>
+              <span class="replay-local-display tz-local hidden" id="replay-local-display"></span>
+              <span class="replay-speed-display" id="replay-speed-display"></span>
+              <span class="replay-data-indicator hidden" id="replay-data-indicator" role="status">No data</span>
+            </div>
+            <div class="replay-action-controls">
+              <button type="button" class="replay-step-btn" id="replay-step-prev" title="Previous stop or journey" aria-label="Previous stop or journey"></button>
+              <button type="button" class="replay-play-btn" id="replay-play" title="Play/Pause" aria-label="Play or pause replay">
+                <span class="play-icon">&#9658;</span><span class="pause-icon hidden">&#10074;&#10074;</span>
+              </button>
+              <button type="button" class="replay-step-btn" id="replay-step-next" title="Next stop or journey" aria-label="Next stop or journey"></button>
+              <button type="button" class="replay-follow-btn" id="replay-follow" title="Recenter & follow marker" aria-label="Recenter and follow the marker"><span id="replay-follow-icon"></span></button>
+              <div class="replay-speed-control">
+                <input type="range" class="replay-speed-slider" id="replay-speed-slider" min="1" max="4" value="2" step="1" title="Replay speed" aria-label="Replay speed">
+                <span class="replay-speed-label" id="replay-speed-label">2x</span>
+              </div>
+              <div class="replay-cycle-controls hidden" id="replay-cycle">
+                <button type="button" id="replay-cycle-prev" title="Previous point" aria-label="Previous point">&larr;</button>
+                <span class="replay-point-counter" id="replay-point-counter">Point 1 of 1</span>
+                <button type="button" id="replay-cycle-next" title="Next point" aria-label="Next point">&rarr;</button>
+              </div>
+            </div>
+          </div>
+          <div class="replay-day-segments" id="replay-day-segments"></div>
+          <div class="replay-scrubber-wrapper">
+            <span class="replay-time-label">00:00</span>
+            <div class="replay-scrubber-track">
+              <div class="replay-density-container" id="replay-density"></div>
+              <div class="replay-seg-layer" id="replay-segs" aria-hidden="true"></div>
+              <div class="replay-window" id="replay-window" hidden aria-hidden="true"></div>
+              <div class="replay-active" id="replay-active" hidden aria-hidden="true"></div>
+              <input type="range" class="replay-scrubber" id="replay-scrubber" min="0" max="1439" value="720" aria-label="Replay scrubber (time of day)">
+            </div>
+            <div class="replay-head" id="replay-head" aria-hidden="true"></div>
+            <span class="replay-time-label">23:59</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="map-button-cluster" role="toolbar" aria-label="Map controls">
+        <div class="map-button-cluster__scroll">
+          <button type="button" class="map-button-cluster__btn" data-tab="timeline" aria-expanded="false" aria-label="Timeline" aria-keyshortcuts="T" title="Timeline (T)"></button>
+          <button type="button" class="map-button-cluster__btn" data-tab="layers" aria-expanded="false" aria-label="Layers" aria-keyshortcuts="L" title="Layers (L)"></button>
+          <button type="button" class="map-button-cluster__btn" data-tab="search" aria-expanded="false" aria-label="Search" aria-keyshortcuts="/" title="Search (/)"></button>
+          <button type="button" class="map-button-cluster__btn map-button-cluster__btn--create" id="btn-tools" aria-haspopup="menu" aria-expanded="false" aria-controls="tools-pop" aria-label="Tools" aria-keyshortcuts="C" title="Tools (C)"></button>
+          <button type="button" class="map-button-cluster__btn" id="btn-replay" aria-label="Replay" aria-keyshortcuts="R" title="Replay points for the current date range (R)"></button>
+        </div>
+      </div>
+
+      <!-- Tools: a menu that flies out beside the rail, not a panel. -->
+      <div class="tools-pop" id="tools-pop" role="menu" aria-label="Tools" hidden>
+        <button type="button" class="tools-pop__item" role="menuitem" id="tool-edit"><span data-icon="square-dashed-mouse-pointer"></span><span class="tools-pop__text"><b>Edit points</b><small>Drag, delete or select points on the map</small></span></button>
+        <button type="button" class="tools-pop__item" role="menuitem" id="tool-place"><span data-icon="map-pin-plus"></span><span class="tools-pop__text"><b>Create place</b><small>Name a spot on the map</small></span></button>
+        <button type="button" class="tools-pop__item" role="menuitem" id="tool-replay"><span data-icon="clock"></span><span class="tools-pop__text"><b>Replay</b><small>Play back the period</small></span></button>
+        <button type="button" class="tools-pop__item" role="menuitem" id="btn-locate"><span data-icon="locate"></span><span class="tools-pop__text"><b>Zoom to data</b><small>Fit the map to your points</small></span></button>
+        <button type="button" class="tools-pop__item" role="menuitem" id="btn-import"><span data-icon="file-up"></span><span class="tools-pop__text"><b>Import files</b><small>Google, GPX, KML and more</small></span></button>
+        <button type="button" class="tools-pop__item" role="menuitem" id="btn-help"><span data-icon="keyboard"></span><span class="tools-pop__text"><b>Keyboard shortcuts</b></span></button>
+      </div>
+
+      <!-- The period: a button with the calendar behind it, beside the cluster
+           (shared/map/_date_navigation_v2.html.erb). -->
+      <div class="map-period" id="map-period">
+        <div class="map-period__step" id="period-prev-tip">
+          <button type="button" class="map-period__button map-period__button--square" id="period-prev" aria-label="Previous day"></button>
+        </div>
+        <details class="period-picker" id="period-picker">
+          <summary class="map-period__button" aria-label="Choose period">
+            <span id="period-cal-icon"></span>
+            <span class="truncate" id="period-label">–</span>
+            <span id="period-chevron"></span>
+          </summary>
+          <div class="period-picker__panel">
+            <div id="period-calendar"></div>
+            <div class="period-picker__legend">
+              <span class="timeline-rail__heat-legend"><span>less</span><span class="heat-swatch heat-0"></span><span class="heat-swatch heat-1"></span><span class="heat-swatch heat-2"></span><span class="heat-swatch heat-3"></span><span class="heat-swatch heat-4"></span><span class="heat-swatch heat-5"></span><span>more</span></span>
+            </div>
+            <div class="period-picker__times">
+              <label><span class="sr-only">Start time</span><input type="time" class="input input-xs input-bordered" id="period-start-time"></label>
+              <span aria-hidden="true">–</span>
+              <label><span class="sr-only">End time</span><input type="time" class="input input-xs input-bordered" id="period-end-time"></label>
+            </div>
+            <div class="period-picker__presets">
+              <button type="button" class="btn btn-xs border border-base-300 hover:btn-ghost" data-quick="today">Today</button>
+              <button type="button" class="btn btn-xs border border-base-300 hover:btn-ghost" data-quick="7">Last 7 days</button>
+              <button type="button" class="btn btn-xs border border-base-300 hover:btn-ghost" data-quick="month">Last month</button>
+            </div>
+          </div>
+        </details>
+        <div class="map-period__step" id="period-next-tip">
+          <button type="button" class="map-period__button map-period__button--square" id="period-next" aria-label="Next day"></button>
+        </div>
+        <div class="map-period__step" id="period-now-tip">
+          <button type="button" class="map-period__button map-period__button--now" id="period-now" aria-label="Jump to current position"></button>
+        </div>
+      </div>
+
+      <div class="edit-bar" id="edit-bar" hidden><span id="edit-count"></span><button type="button" class="btn btn-xs btn-outline-error" id="edit-delete">Delete</button><button type="button" class="btn btn-ghost btn-xs" id="edit-clear">Clear</button></div>
+      <div class="select-box" id="select-box" hidden></div>
+
+      <!-- Side panel (map/maplibre/_settings_panel.html.erb) -->
+      <aside class="map-control-panel" id="panel" aria-label="Map panel" inert>
+        <div class="panel-content">
+          <div class="panel-header" id="panel-header">
+            <div class="sheet-grip" id="sheet-grip" aria-hidden="true"></div>
+            <button class="btn btn-ghost btn-sm btn-circle" id="panel-close" title="Close panel" aria-label="Close panel"></button>
+            <h3 class="panel-title" id="panel-title">Timeline</h3>
+            <button class="btn btn-ghost btn-sm btn-circle panel-size" id="panel-size" title="Show more" aria-label="Show more" hidden></button>
+          </div>
+          <div class="panel-body">
+            <!-- Timeline -->
+            <div class="tab-content" data-tab="timeline" data-tab-content="timeline-feed">
+              <div class="timeline-tab-content">
+                <aside class="timeline-rail">
+                  <div class="relative">
+                    <span class="timeline-search-icon" id="search-icon"></span>
+                    <input type="text" placeholder="Search visits, places..." class="input input-sm input-bordered w-full pl-8" autocomplete="off" id="visit-search">
+                  </div>
+                  <div class="timeline-rail__section" id="place-tags-section" hidden>
+                    <div class="timeline-rail__section-header">
+                      <span class="timeline-rail__section-label">Groups and places</span>
+                      <a href="#data/places" class="timeline-rail__section-link">Manage</a>
+                    </div>
+                    <div class="timeline-rail__tags" id="place-tags"></div>
+                  </div>
+                </aside>
+                <div class="timeline-main">
+                  <div id="timeline-feed-frame"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Layers -->
+            <div class="tab-content" data-tab="layers" data-tab-content="layers">
+              <div class="layer-tiles" id="layer-tiles"></div>
+              <div class="layer-options" id="layer-options"></div>
+              <div class="layer-map" id="layer-map"></div>
+            </div>
+
+            <!-- Search -->
+            <div class="tab-content" data-tab="search" data-tab-content="search">
+              <div class="form-control w-full">
+                <label class="label" for="place-search"><span class="label-text">Search for a place</span></label>
+                <div class="relative">
+                  <input type="text" class="input input-bordered w-full" id="place-search" placeholder="Enter name of a place" autocomplete="off">
+                </div>
+                <p class="text-xs muted mt-2" id="search-hint">Places you have been come first, with how often and when, and a link to everything about them. Other places and addresses follow.</p>
+                <ul class="search-results" id="search-results"></ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <div id="page-trips" class="data-page" hidden></div>
+  <div id="page-stats" class="data-page" hidden></div>
+  <div id="page-place" class="data-page" hidden></div>
+  <div id="page-settings" class="data-page" hidden></div>
+  <!-- ===================== MY DATA PAGE ===================== -->
+  <div id="page-data" class="data-page" hidden>
+    <div class="data-inner">
+      <div class="page-head">
+        <h1 id="data-title">My data</h1>
+        <div class="tabs" role="tablist" id="data-tabs">
+          <a class="tab" href="#data/points" data-dtab="points">Points</a>
+          <a class="tab" href="#data/places" data-dtab="places">Places</a>
+          <a class="tab" href="#data/notes" data-dtab="notes">Notes</a>
+          <a class="tab" href="#data/imports" data-dtab="imports">Imports</a>
+          <a class="tab" href="#data/export" data-dtab="export">Export</a>
+          <a class="tab" href="#data/people" data-dtab="people">People</a>
+        </div>
+      </div>
+      <div id="data-body"></div>
+    </div>
+  </div>
+</div>
+
+<dialog id="keyboard-shortcuts" class="modal" aria-labelledby="ks-title">
+  <div class="modal-box">
+    <h3 id="ks-title" class="modal-title">Keyboard shortcuts</h3>
+    <dl class="kbd-grid">
+      <dt><kbd class="kbd">T</kbd></dt><dd>Open timeline</dd>
+      <dt><kbd class="kbd">L</kbd></dt><dd>Open layers</dd>
+      <dt><kbd class="kbd">/</kbd></dt><dd>Search places</dd>
+      <dt><kbd class="kbd">C</kbd></dt><dd>Open tools</dd>
+      <dt><kbd class="kbd">S</kbd></dt><dd>Open settings</dd>
+      <dt><kbd class="kbd">R</kbd></dt><dd>Toggle replay</dd>
+      <dt><kbd class="kbd">Space</kbd></dt><dd>Play or pause replay</dd>
+      <dt><kbd class="kbd">←</kbd><kbd class="kbd">→</kbd></dt><dd>Previous / next day</dd>
+      <dt><kbd class="kbd">Esc</kbd></dt><dd>Close panel</dd>
+      <dt><kbd class="kbd">?</kbd></dt><dd>Show shortcuts</dd>
+    </dl>
+    <div class="modal-action"><form method="dialog"><button class="btn btn-sm">Close</button></form></div>
+  </div>
+  <form method="dialog" class="modal-backdrop"><button>Close</button></form>
+</dialog>
+
+<dialog id="getting-started" class="modal" aria-labelledby="gs-title">
+  <div class="modal-box">
+    <h3 id="gs-title" class="modal-title">Getting started</h3>
+    <ol class="steps-list">
+      <li><b>Home Assistant records for you.</b> Every person in Home Assistant is tracked as their phone reports a location. Nothing to set up.</li>
+      <li><b>Bring your history.</b> Import Google Takeout, GPX, KML, OwnTracks, a Dawarich export and more under <a href="#data/imports">My data → Imports</a>, or pull what Home Assistant already recorded under <a href="#settings/home-assistant">Settings → Home Assistant</a>.</li>
+      <li><b>Open the timeline</b> (<kbd class="kbd">T</kbd>) to see where the day went. Name a stop once with ✎ and it is named everywhere.</li>
+    </ol>
+    <div class="modal-action"><form method="dialog"><button class="btn btn-primary btn-sm">Got it</button></form></div>
+  </div>
+  <form method="dialog" class="modal-backdrop"><button>Close</button></form>
+</dialog>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

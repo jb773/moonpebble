@@ -1,0 +1,2617 @@
+// Moonpebble UI: a port of Dawarich's MapLibre map + timeline to plain JS.
+// No build step. Every URL is relative so it works under HA ingress.
+import * as maplibregl from "./vendor/maplibre-gl.mjs"
+import {
+  $, $$, esc, api, store, toast, icon, S, currentUser, userParam, fmt, setupFormatters,
+  hm, ymdOf, utcDate, addDays, durShort, dist, speed, unit, toLocalInput, dayBounds, avatar, haversine,
+  applyChrome, localChip, localNote, groupColor, MODES, mode, modeVar, modeColor, isMi, speedUnit, kmhToUnit, len, altitude, lenFromM, lenToM,
+} from "./util.js"
+import { initHAStatus, paintHAIcon } from "./hastatus.js"
+import { openPlaceEditor } from "./placeedit.js"
+import { renderData } from "./data.js"
+import { createReplay } from "./replay.js"
+import { renderTrips, renderStats, leaveViews } from "./views.js"
+import { renderPlace } from "./placepage.js"
+import { renderSettingsPage } from "./settings.js"
+import { noteDialog } from "./notes.js"
+import { initTheme, setThemeMode, themeMode, DARK } from "./theme.js"
+import { getMapStyle, POI_GROUPS } from "./basemap/style_manager.js"
+import { loadThemeTokens, extendTokens } from "./basemap/theme_loader.js"
+import AirDatepicker from "./vendor/air-datepicker.js"
+
+// ---------------------------------------------------------------- map state
+const DEFAULT_SETTINGS = { width: 3, opacity: 1, splitMin: 60, splitMidnight: false, color: "#6366f1", speedColors: false, speedStops: null, speedStopsMi: null, groupsOff: [], globe: false, tiles: "", tilesFallback: false, poiOff: [], customTheme: null, live: true, basemap: {} }
+const DEFAULT_LAYERS = { routes: true, points: false, heatmap: true, visits: true, places: true }
+if (!store.get("layers_v6", false)) {
+  store.set("layers", { ...store.get("layers", {}), heatmap: true })
+  store.set("layers_v6", true)
+}
+Object.assign(S, {
+  start: null,
+  end: null,
+  points: [], // [[ts, lat, lon], ...] for the period
+  tracks: null, // [{start, end, mode, coords}] journeys of the period (api/tracks)
+  panel: null,
+  day: null, // "YYYY-MM-DD" selected in the timeline
+  calMonth: null,
+  dayData: null,
+  zones: [],
+  selectedVisit: null,
+  selecting: false, // timeline selection mode (merge / bulk review)
+  editing: false, // map point editing
+  selectedPoints: new Set(),
+  style: store.get("style", "light"),
+  layers: { ...DEFAULT_LAYERS, ...store.get("layers", {}) },
+  settings: { ...DEFAULT_SETTINGS, ...store.get("settings", {}) },
+})
+
+const visitStatus = (e) => e.status || (e.place ? "confirmed" : "suggested")
+const visitKind = (e) => (e.place ? "named" : e.address ? "address" : "unknown")
+const visitName = (e) => e.place || e.address?.label || "Unknown place"
+
+// ---------------------------------------------------------------- basemap
+const TILE_ATTRIBUTION = '<a href="https://github.com/protomaps/basemaps">Protomaps</a> © <a href="https://openstreetmap.org">OpenStreetMap</a>'
+const STYLES = ["light", "dark", "white", "black", "grayscale"]
+// Which style layers each "base map layers" switch controls (from Dawarich).
+const TILE_LAYER_CATEGORIES = {
+  roads: ["roads_runway", "roads_taxiway", "roads_tunnels_other_casing", "roads_tunnels_minor_casing", "roads_tunnels_link_casing", "roads_tunnels_major_casing", "roads_tunnels_highway_casing", "roads_tunnels_other", "roads_tunnels_minor", "roads_tunnels_link", "roads_tunnels_major", "roads_tunnels_highway", "roads_pier", "roads_minor_service_casing", "roads_minor_casing", "roads_link_casing", "roads_major_casing_late", "roads_highway_casing_late", "roads_other", "roads_link", "roads_minor_service", "roads_minor", "roads_major_casing_early", "roads_major", "roads_highway_casing_early", "roads_highway", "roads_bridges_other_casing", "roads_bridges_link_casing", "roads_bridges_minor_casing", "roads_bridges_major_casing", "roads_bridges_other", "roads_bridges_minor", "roads_bridges_link", "roads_bridges_major", "roads_bridges_highway_casing", "roads_bridges_highway", "roads_oneway"],
+  road_labels: ["roads_labels_minor", "roads_labels_major", "roads_shields"],
+  rail: ["roads_rail"],
+  buildings: ["buildings"],
+  address_labels: ["address_label"],
+  pois: ["pois"],
+  place_labels: ["places_subplace", "places_region", "places_locality", "places_country"],
+  water_labels: ["water_waterway_label", "water_label_ocean", "water_label_lakes"],
+  water: ["water", "water_stream", "water_river"],
+  landuse: ["landuse_park", "landuse_urban_green", "landuse_hospital", "landuse_industrial", "landuse_school", "landuse_beach", "landuse_zoo", "landuse_aerodrome", "landuse_runway", "landuse_pedestrian", "landuse_pier"],
+  boundaries: ["boundaries_country", "boundaries"],
+}
+const BASEMAP_LABELS = [
+  ["roads", "Roads", "Streets, highways and paths"], ["road_labels", "Road labels", "Street names and route shields"],
+  ["rail", "Railways", "Train tracks and rail lines"], ["buildings", "Buildings", "Building footprints"],
+  ["address_labels", "Address labels", "Building numbers at high zoom"], ["pois", "Points of interest", "Shops, cafés, stations…"],
+  ["place_labels", "Place names", "Cities, neighborhoods, regions, countries"], ["water_labels", "Water labels", "Ocean, lake and river names"],
+  ["water", "Water", "Oceans, lakes, rivers and streams"], ["landuse", "Land use", "Parks, schools, hospitals, airports"],
+  ["boundaries", "Boundaries", "Country and administrative borders"],
+]
+
+let map, scaleCtl
+const styleCache = {}
+const tileURL = () => S.settings.tiles || S.cfg.tile_url
+
+// The style comes from the same builder Dawarich uses: the built-in styles, a
+// custom color theme, your own tiles (vector, raster or a style URL), the
+// default basemap behind them, and the layer and point-of-interest switches.
+async function buildStyle(name) {
+  const st = S.settings
+  const hidden = Object.entries(st.basemap).filter(([, v]) => v === false).map(([k]) => k)
+  if (name === "custom" && !st.customTheme) name = "light"
+  return getMapStyle(name, {
+    vectorTilesUrl: tileURL(), defaultTilesUrl: S.cfg.tile_url, tilesFallback: st.tilesFallback,
+    hiddenTileCategories: hidden, disabledPoiGroups: st.poiOff || [], customTheme: st.customTheme,
+  })
+}
+// Whether the basemap is dark decides the map's label and control colors.
+function styleIsDark(name = S.style) {
+  if (name === "custom") {
+    const bg = S.settings.customTheme?.tokens?.bg || "#ffffff"
+    const n = parseInt(bg.slice(1), 16)
+    return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) < 110
+  }
+  return name === "dark" || name === "black"
+}
+
+async function initMap() {
+  map = new maplibregl.Map({
+    container: "map",
+    style: await buildStyle(S.style),
+    center: [10, 50],
+    zoom: 3,
+    attributionControl: false,
+  })
+  map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right")
+  scaleCtl = new maplibregl.ScaleControl({ unit: unitForScale() })
+  map.addControl(scaleCtl, "bottom-left")
+  map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right")
+  map.on("style.load", () => {
+    if (S.settings.globe) map.setProjection?.({ type: "globe" })
+    addAppLayers()
+  })
+  await new Promise((res) => map.once("load", res))
+  $("#map").classList.toggle("map-dark", styleIsDark())
+}
+// Everything on the map side that shows a length or a speed, after the unit changed.
+function unitChanged() {
+  scaleCtl?.setUnit(unitForScale())
+  updateRangeStats()
+  if (S.dayData) renderDay(S.dayData)
+  const legend = $("#speed-legend")
+  if (legend) legend.innerHTML = speedLegend()
+  const rows = $("#speed-rows")
+  if (rows) rows.innerHTML = speedRows()
+  if (S.settings.speedColors) drawPeriod(false)
+}
+document.addEventListener("unit:changed", unitChanged)
+// Settings → General holds the custom basemap source; the style reloads from it.
+document.addEventListener("map:basemap", (e) => { saveSettings(e.detail); reloadStyle() })
+const unitForScale = () => ((S.unit || S.cfg.distance_unit) === "mi" ? "imperial" : "metric")
+
+async function reloadStyle(name = S.style) {
+  S.style = name
+  store.set("style", name)
+  map.setStyle(await buildStyle(name), { diff: false })
+  $("#map").classList.toggle("map-dark", styleIsDark(name))
+}
+
+const EMPTY = { type: "FeatureCollection", features: [] }
+const HEATMAP_PAINT = {
+  "heatmap-weight": 0.2,
+  "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 0, 0.5, 10, 1, 15, 1.5, 20, 2, 22, 2],
+  "heatmap-color": ["interpolate", ["linear"], ["heatmap-density"], 0, "rgba(0,0,255,0)", 0.4, "rgb(0,0,255)", 0.6, "rgb(0,255,255)", 0.7, "rgb(0,255,0)", 0.8, "rgb(255,255,0)", 1, "rgb(255,0,0)"],
+  "heatmap-radius": ["interpolate", ["exponential", 1.5], ["zoom"], 10, 8, 13, 15, 15, 25, 20, 50],
+  "heatmap-opacity": ["interpolate", ["linear"], ["zoom"], 0, 0.3, 10, 0.6, 15, 0.6],
+}
+function addAppLayers() {
+  const st = S.settings
+  ;["places", "routes", "speed-routes", "points", "leg-hover", "seg-hl", "leg-points", "visits", "replay", "replay-trail", "search-hit", "drag-point", "now"].forEach((id) => {
+    if (!map.getSource(id)) map.addSource(id, { type: "geojson", data: EMPTY })
+  })
+  if (!map.getSource("sel")) map.addSource("sel", { type: "geojson", data: EMPTY, lineMetrics: true })
+  const round = { "line-cap": "round", "line-join": "round" }
+  map.addLayer({ id: "places-fill", type: "fill", source: "places", paint: { "fill-color": ["get", "color"], "fill-opacity": 0.1 } })
+  map.addLayer({ id: "places-line", type: "line", source: "places", paint: { "line-color": ["get", "color"], "line-width": 1.5, "line-opacity": 0.7, "line-dasharray": [2, 2] } })
+  map.addLayer({
+    id: "places-label", type: "symbol", source: "places", minzoom: 12,
+    layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Medium"], "text-size": 11, "text-offset": [0, 0], "text-allow-overlap": false },
+    paint: { "text-color": ["get", "color"], "text-halo-color": "#ffffff", "text-halo-width": 1.5 },
+  })
+  // Tracks in one color, 3 px, as Dawarich's tracks-mvt layer.
+  map.addLayer({ id: "routes", type: "line", source: "routes", layout: round, paint: { "line-color": st.color, "line-width": st.width, "line-opacity": st.opacity } })
+  map.addLayer({ id: "speed-routes", type: "line", source: "speed-routes", layout: round, paint: { "line-color": ["get", "color"], "line-width": st.width, "line-opacity": st.opacity } })
+  // Heatmap over the tracks, as Dawarich's points layer (heatmap_layer.js).
+  map.addLayer({ id: "heatmap", type: "heatmap", source: "points", paint: HEATMAP_PAINT })
+  // The stretch in focus while the rest is dimmed (row hover, a day of a period).
+  map.addLayer({ id: "leg-hover", type: "line", source: "leg-hover", layout: round, paint: { "line-color": st.color, "line-width": st.width, "line-opacity": 1 } })
+  // A selected track: white border and a flowing gradient (tracks_layer.js).
+  map.addLayer({ id: "sel-border", type: "line", source: "sel", layout: round, paint: { "line-color": "#ffffff", "line-width": 10, "line-opacity": 0.9 } })
+  map.addLayer({ id: "sel-flow", type: "line", source: "sel", layout: round, paint: { "line-width": 6, "line-gradient": ["interpolate", ["linear"], ["line-progress"], 0, st.color, 1, st.color] } })
+  map.addLayer({ id: "seg-hl", type: "line", source: "seg-hl", layout: round, paint: { "line-color": ["get", "color"], "line-width": 6 } })
+  map.addLayer({ id: "leg-points", type: "circle", source: "leg-points", paint: { "circle-radius": 4, "circle-color": "#ffffff", "circle-stroke-color": st.color, "circle-stroke-width": 2 } })
+  map.addLayer({
+    id: "points", type: "circle", source: "points",
+    paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 8, 2, 16, 5], "circle-color": st.color, "circle-stroke-color": "#fff", "circle-stroke-width": 1 },
+  })
+  map.addLayer({ id: "points-selected", type: "circle", source: "points", filter: ["in", ["get", "id"], ["literal", []]], paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 8, 4, 16, 8], "circle-color": "#ef4444", "circle-stroke-color": "#fff", "circle-stroke-width": 2 } })
+  map.addLayer({ id: "drag-point", type: "circle", source: "drag-point", paint: { "circle-radius": 8, "circle-color": "#f59e0b", "circle-stroke-color": "#fff", "circle-stroke-width": 3 } })
+  map.addLayer({ id: "replay-trail", type: "line", source: "replay-trail", layout: round, paint: { "line-color": "#f97316", "line-width": st.width + 1 } })
+  map.addLayer({ id: "visits-halo", type: "circle", source: "visits", filter: ["==", ["get", "idx"], -1], paint: { "circle-radius": 20, "circle-color": "transparent", "circle-stroke-color": "#22c55e", "circle-stroke-width": 4, "circle-stroke-opacity": 0.4 } })
+  map.addLayer({ id: "visits", type: "circle", source: "visits", paint: { "circle-radius": 12, "circle-color": visitMarkerColor(), "circle-stroke-width": 2, "circle-stroke-color": "#ffffff", "circle-opacity": 0.9 } })
+  map.addLayer({ id: "search-hit", type: "circle", source: "search-hit", paint: { "circle-radius": 9, "circle-color": "#ef4444", "circle-stroke-color": "#fff", "circle-stroke-width": 3 } })
+  // Replay marker: orange with a soft pulse ring (replay_marker_layer.js).
+  map.addLayer({ id: "replay-pulse", type: "circle", source: "replay", paint: { "circle-color": "#f97316", "circle-radius": ["interpolate", ["linear"], ["zoom"], 0, 10, 20, 50], "circle-opacity": 0.3 } })
+  map.addLayer({ id: "replay", type: "circle", source: "replay", paint: { "circle-color": "#f97316", "circle-radius": ["interpolate", ["linear"], ["zoom"], 0, 8, 20, 24], "circle-stroke-width": 3, "circle-stroke-color": "#ffffff" } })
+  // "You are here": the newest fix, blue so it is never mistaken for the orange replay marker.
+  map.addLayer({ id: "now-pulse", type: "circle", source: "now", paint: { "circle-color": "#3b82f6", "circle-radius": ["interpolate", ["linear"], ["zoom"], 0, 12, 20, 40], "circle-opacity": 0.25 } })
+  map.addLayer({ id: "now", type: "circle", source: "now", paint: { "circle-color": "#3b82f6", "circle-radius": ["interpolate", ["linear"], ["zoom"], 0, 6, 20, 14], "circle-stroke-width": 3, "circle-stroke-color": "#ffffff" } })
+  drawPlaces()
+  drawPeriod(false)
+  drawDayOnMap(false)
+  applyLayerVisibility()
+  drawLive()
+}
+
+// One neutral color for every visit (marker_theme.js's --visit-marker).
+const visitMarkerColor = () => getComputedStyle(document.documentElement).getPropertyValue("--visit-marker").trim() || "#38bdf8"
+function setData(id, data) { map?.getSource(id)?.setData(data) }
+
+function applyLayerVisibility() {
+  if (!map?.getLayer("routes")) return
+  const L = S.layers, sc = S.settings.speedColors
+  const vis = (id, on) => map.getLayer(id) && map.setLayoutProperty(id, "visibility", on ? "visible" : "none")
+  vis("routes", L.routes && !sc); vis("leg-hover", L.routes); vis("speed-routes", L.routes && sc)
+  vis("points", L.points || S.editing); vis("points-selected", S.editing); vis("heatmap", L.heatmap)
+  vis("visits", L.visits); vis("visits-halo", L.visits)
+  ;["places-fill", "places-line", "places-label"].forEach((id) => vis(id, L.places))
+  labels.forEach((m) => (m.getElement().style.display = L.visits ? "" : "none"))
+}
+
+function applyRouteStyle() {
+  if (!map?.getLayer("routes")) return
+  const st = S.settings
+  map.setPaintProperty("routes", "line-color", st.color)
+  ;["routes", "speed-routes"].forEach((id) => {
+    map.setPaintProperty(id, "line-width", st.width)
+    map.setPaintProperty(id, "line-opacity", st.opacity)
+  })
+  map.setPaintProperty("leg-hover", "line-color", st.color)
+  map.setPaintProperty("leg-hover", "line-width", st.width)
+  map.setPaintProperty("points", "circle-color", st.color)
+}
+
+function circlePolygon(lat, lon, r, n = 48) {
+  const coords = []
+  for (let i = 0; i <= n; i++) {
+    const a = (i / n) * 2 * Math.PI
+    coords.push([lon + (r / (111320 * Math.cos((lat * Math.PI) / 180))) * Math.sin(a), lat + (r / 111320) * Math.cos(a)])
+  }
+  return coords
+}
+function drawPlaces() {
+  setData("places", {
+    type: "FeatureCollection",
+    features: S.zones.filter((z) => !(z.group && (S.settings.groupsOff || []).includes(z.group.toLowerCase()))).map((z) => ({
+      type: "Feature",
+      properties: { name: z.name, group: z.group || "", color: z.group ? groupColor(z.group) : z.id.startsWith("place:") ? "#16a34a" : "#d97706" },
+      geometry: { type: "Polygon", coordinates: [circlePolygon(z.lat, z.lon, Math.max(z.radius, 25))] },
+    })),
+  })
+}
+
+// Split the period's points into route lines at time/space gaps.
+function segments(pts) {
+  const out = []
+  let cur = []
+  const gap = S.settings.splitMin * 60
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]
+    if (i > 0) {
+      const a = pts[i - 1]
+      if (p[0] - a[0] > gap || haversine(a, p) > 100000 || (S.settings.splitMidnight && fmt.ymd.format(a[0] * 1000) !== fmt.ymd.format(p[0] * 1000))) {
+        if (cur.length > 1) out.push(cur)
+        cur = []
+      }
+    }
+    cur.push(p)
+  }
+  if (cur.length > 1) out.push(cur)
+  return out
+}
+// Speed gradient, as Dawarich's speed-colored tracks: slow green → fast red.
+const DEFAULT_SPEED_STOPS = [[0, "#22c55e"], [15, "#84cc16"], [30, "#eab308"], [60, "#f97316"], [100, "#ef4444"], [200, "#a855f7"]]
+// The same gradient in round miles per hour, so the legend reads 10, 20, 40, 60 and not 9, 19, 37, 62.
+const DEFAULT_SPEED_STOPS_MI = [[0, "#22c55e"], [10, "#84cc16"], [20, "#eab308"], [40, "#f97316"], [60, "#ef4444"], [120, "#a855f7"]]
+// "Edit speed color gradient", as in Dawarich: the stops are the user's own, in the unit in use
+// (kept separately for km/h and mph, so switching units never turns 30 km/h into 30 mph).
+const speedKey = () => (isMi() ? "speedStopsMi" : "speedStops")
+const speedStops = () => {
+  const s = S.settings[speedKey()]
+  return Array.isArray(s) && s.length >= 2 ? [...s].sort((a, b) => a[0] - b[0]) : isMi() ? DEFAULT_SPEED_STOPS_MI : DEFAULT_SPEED_STOPS
+}
+function speedColor(kmh) {
+  const stops = speedStops()
+  const v0 = kmhToUnit(kmh)
+  let c = stops[0][1]
+  for (const [v, col] of stops) if (v0 >= v) c = col
+  return c
+}
+// Journeys only, smoothed (api/tracks): a stop's GPS jitter is no line.
+// Until the tracks arrive, or without them, the raw points are joined.
+function routeLines() {
+  if (S.tracks) return S.tracks.map((t) => t.coords)
+  return segments(S.points).map((c) => c.map((p) => [p[2], p[1]]))
+}
+function inJourney(ts) {
+  if (!S.tracks) return true
+  let lo = 0, hi = S.tracks.length - 1
+  while (lo <= hi) {
+    const m = (lo + hi) >> 1, t = S.tracks[m]
+    if (ts < t.start) hi = m - 1
+    else if (ts > t.end) lo = m + 1
+    else return true
+  }
+  return false
+}
+function drawPeriod(fit) {
+  if (!map?.getSource("routes")) return
+  setData("routes", { type: "FeatureCollection", features: routeLines().filter((c) => c.length > 1).map((c) => ({ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: c } })) })
+  if (S.settings.speedColors) {
+    const feats = []
+    const segs = segments(S.points.filter((p) => inJourney(p[0])))
+    for (const seg of segs) {
+      // Merge consecutive steps of the same color into one line.
+      let cur = null
+      for (let i = 1; i < seg.length; i++) {
+        const a = seg[i - 1], b = seg[i]
+        const dt = Math.max(1, b[0] - a[0])
+        const col = speedColor((haversine(a, b) / dt) * 3.6)
+        if (!cur || cur.properties.color !== col) {
+          cur = { type: "Feature", properties: { color: col }, geometry: { type: "LineString", coordinates: [[a[2], a[1]]] } }
+          feats.push(cur)
+        }
+        cur.geometry.coordinates.push([b[2], b[1]])
+      }
+    }
+    setData("speed-routes", { type: "FeatureCollection", features: feats })
+  } else setData("speed-routes", EMPTY)
+  setData("points", {
+    type: "FeatureCollection",
+    features: S.points.map((p) => ({ type: "Feature", properties: { ts: p[0], id: p[3] ?? 0 }, geometry: { type: "Point", coordinates: [p[2], p[1]] } })),
+  })
+  if (fit) fitToPoints(S.points)
+}
+function fitToPoints(pts, padding = 60, duration = 600) {
+  if (!pts?.length || !map) return
+  const b = new maplibregl.LngLatBounds()
+  pts.forEach((p) => b.extend([p[2], p[1]]))
+  map.fitBounds(b, { padding, maxZoom: 15, duration })
+}
+
+// ---------------------------------------------------------------- badge + stats
+function progress(text, done = false) {
+  const el = $("#progress")
+  $("#progress-text").textContent = text
+  el.classList.add("visible")
+  el.classList.toggle("complete", done)
+  clearTimeout(progress.t)
+  if (done) progress.t = setTimeout(() => el.classList.remove("visible"), 1200)
+}
+
+function updateRangeStats() {
+  let d = 0
+  const gap = S.settings.splitMin * 60
+  for (let i = 1; i < S.points.length; i++) {
+    const a = S.points[i - 1], b = S.points[i]
+    if (b[0] - a[0] <= gap) d += haversine(a, b)
+  }
+  // "1,750 points · 63.24 km", as Dawarich's range statistics.
+  const km = unit() === "mi" ? d / 1609.344 : d / 1000
+  $("#range-stats-text").textContent = S.points.length
+    ? `${S.points.length.toLocaleString()} points · ${km.toFixed(2)} ${unit()}`
+    : "No points"
+  const empty = $("#empty-state")
+  const u = currentUser()
+  if (!S.points.length && u?.last) {
+    empty.classList.remove("hidden")
+    $("#empty-text").textContent = "No data in this period"
+    $("#empty-action").textContent = `Jump to latest data · ${fmt.short.format(new Date(u.last * 1000))}`
+    empty.onclick = () => selectDay(ymdOf(new Date(u.last * 1000)), true)
+  } else if (!S.points.length) {
+    empty.classList.remove("hidden")
+    $("#empty-text").textContent = "Nothing recorded yet"
+    $("#empty-action").textContent = "Get started"
+    empty.onclick = () => $("#getting-started").showModal()
+  } else empty.classList.add("hidden")
+}
+
+// ---------------------------------------------------------------- period
+// The map's period, as Dawarich's period picker: a button naming the period
+// with a calendar (Air Datepicker) behind it, and arrows that step a day.
+// First click on the calendar is the start, the second the end; clicking
+// away after one click takes that single day.
+const atNoon = (day) => new Date(`${day}T12:00:00`)
+const periodFirstDay = () => ymdOf(S.start)
+const periodLastDay = () => ymdOf(S.end)
+const periodIsDay = () => periodFirstDay() === periodLastDay()
+function periodDayList(max = 31) {
+  const out = []
+  for (let d = periodFirstDay(); d <= periodLastDay() && out.length < 400; d = addDays(d, 1)) out.push(d)
+  return out.slice(-max)
+}
+function setPeriod(start, end) {
+  S.start = start
+  S.end = end
+  showPeriodLabel()
+}
+function showPeriodLabel() {
+  const [a, b] = [periodFirstDay(), periodLastDay()].map(atNoon)
+  const f = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" })
+  $("#period-label").textContent = f.formatRange ? f.formatRange(a, b) : `${f.format(a)} – ${f.format(b)}`
+  const tip = (n) => new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" }).format(atNoon(addDays(periodFirstDay(), n)))
+  $("#period-prev").title = tip(-1)
+  $("#period-next").title = tip(1)
+  $("#period-next").disabled = periodLastDay() >= todayYmd()
+  $("#period-now").classList.toggle("map-period__button--on", periodIsDay() && periodFirstDay() === todayYmd())
+  if (picker) picker.update({ maxDate: new Date() })
+}
+
+let periodReq = 0
+async function loadPeriod(fit = true) {
+  const req = ++periodReq
+  progress("Loading points…")
+  const from = Math.floor(S.start / 1000), to = Math.floor(S.end / 1000) + 1
+  try {
+    const [pts, tracks] = await Promise.all([
+      api("api/points?" + new URLSearchParams({ from, to, max: 60000, ...userParam(), ...(S.editing ? { ids: 1 } : {}) })),
+      S.userId ? api("api/tracks?" + new URLSearchParams({ from, to, tz: S.tz, ...userParam() })).catch(() => null) : null,
+    ])
+    if (req !== periodReq) return
+    S.points = pts
+    S.tracks = tracks
+    drawPeriod(fit)
+    updateRangeStats()
+    if ($("#replay-dock").classList.contains("open")) replay.setup()
+    progress(`${pts.length.toLocaleString()} points loaded`, true)
+  } catch (e) {
+    progress("Failed: " + e.message, true)
+  }
+}
+
+// A new period from the picker, the arrows or a preset.
+const todayYmd = () => ymdOf(new Date())
+function applyPeriod(start, end) {
+  // Days that have not happened yet have nothing to show, so the period never reaches past now.
+  const [t0, t1] = dayBounds(todayYmd())
+  if (start > t1) [start, end] = [t0, t1]
+  else if (end > t1) end = t1
+  setPeriod(start, end)
+  if (S.panel === "timeline") {
+    if (periodIsDay()) return selectDay(periodFirstDay(), true)
+    S.day = null
+    return showRange(true)
+  }
+  loadPeriod()
+}
+function quickRange(kind) {
+  const today = ymdOf(new Date())
+  if (kind === "today") return applyPeriod(...dayBounds(today))
+  if (kind === "7") return applyPeriod(dayBounds(addDays(today, -6))[0], dayBounds(today)[1])
+  const a = new Date()
+  a.setMonth(a.getMonth() - 1)
+  a.setHours(0, 0, 0, 0)
+  applyPeriod(a, dayBounds(today)[1])
+}
+function shiftPeriod(dir) {
+  if (S.panel === "timeline" && S.day && !periodIsDay()) return stepRangeDay(dir)
+  const day = 86400000 * dir
+  applyPeriod(new Date(S.start.getTime() + day), new Date(S.end.getTime() + day))
+}
+
+// -- the calendar
+let picker = null, pickerPending = null, pickerShown = [], pickerSyncing = false
+const calDays = {}, calMonths = new Set()
+function calLocale() {
+  const names = (opts, n, at) => Array.from({ length: n }, (_, i) => new Intl.DateTimeFormat(undefined, opts).format(at(i)))
+  const weekday = (i) => new Date(2023, 0, 1 + i)
+  const month = (i) => new Date(2023, i, 1)
+  return {
+    days: names({ weekday: "long" }, 7, weekday), daysShort: names({ weekday: "short" }, 7, weekday),
+    daysMin: names({ weekday: "narrow" }, 7, weekday), months: names({ month: "long" }, 12, month),
+    monthsShort: names({ month: "short" }, 12, month), today: "", clear: "", dateFormat: "yyyy-MM-dd", timeFormat: "HH:mm", firstDay: S.prefs.week === "sunday" ? 0 : 1,
+  }
+}
+const isoLocal = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+function cellOptions(day) {
+  if (!day) return undefined
+  return { classes: [`heat-${day.heat || 0}`, day.review ? "-noted-" : ""].join(" ").trim() }
+}
+function buildPicker() {
+  if (picker) return
+  picker = new AirDatepicker("#period-calendar", {
+    inline: true,
+    range: true,
+    toggleSelected: ({ date }) => { if (!pickerPending) queueMicrotask(() => picked([date])); return false },
+    locale: calLocale(),
+    firstDay: S.prefs.week === "sunday" ? 0 : 1,
+    maxDate: new Date(),
+    onRenderCell: ({ date, cellType }) => (cellType === "day" ? cellOptions(calDays[isoLocal(date)]) : undefined),
+    onChangeViewDate: ({ month, year }) => loadCalMonth(new Date(year, month, 1)),
+    onSelect: ({ date }) => picked([].concat(date || [])),
+  })
+  loadCalMonth(picker.viewDate)
+}
+function forgetCalendar() {
+  for (const k of Object.keys(calDays)) delete calDays[k]
+  calMonths.clear()
+  if (picker) loadCalMonth(picker.viewDate)
+}
+async function loadCalMonth(viewDate) {
+  const month = `${viewDate.getFullYear()}-${String(viewDate.getMonth() + 1).padStart(2, "0")}`
+  const key = `${S.userId}|${month}`
+  if (calMonths.has(key)) return
+  calMonths.add(key)
+  const days = await api("api/calendar?" + new URLSearchParams({ month, tz: S.tz, ...userParam() })).catch(() => null)
+  if (!days) return calMonths.delete(key)
+  // The server shades each day by how much was moved (distance and trips), not by how many points there are.
+  for (const [d, c] of Object.entries(days)) calDays[d] = { heat: c.h ?? 0 }
+  paintCells()
+}
+function paintCells() {
+  for (const cell of $$("#period-calendar .air-datepicker-cell.-day-")) {
+    const { year, month, date } = cell.dataset
+    const o = cellOptions(calDays[`${year}-${String(Number(month) + 1).padStart(2, "0")}-${String(date).padStart(2, "0")}`])
+    if (o) cell.classList.add(...o.classes.split(" "))
+  }
+}
+function picked(dates) {
+  if (pickerSyncing || !dates.length) return
+  if (pickerPending) {
+    pickApply(pickerPending, dates.at(-1))
+    $("#period-picker").open = false
+    return
+  }
+  const clicked = dates.find((d) => !pickerShown.includes(isoLocal(d))) || dates[0]
+  pickSelect([clicked])
+  pickerPending = clicked
+}
+function pickSelect(dates) {
+  pickerSyncing = true
+  picker.clear({ silent: true })
+  picker.selectDate(dates, { silent: true })
+  pickerSyncing = false
+}
+function pickApply(from, to) {
+  pickerPending = null
+  const [first, last] = [isoLocal(from), isoLocal(to)].sort()
+  const [sh, sm] = ($("#period-start-time").value || "00:00").split(":").map(Number)
+  const [eh, em] = ($("#period-end-time").value || "23:59").split(":").map(Number)
+  const a = dayBounds(first)[0], b = dayBounds(last)[0]
+  a.setHours(sh, sm, 0)
+  b.setHours(eh, em, 59)
+  applyPeriod(a, b)
+}
+function syncPicker() {
+  $("#period-start-time").value = toLocalInput(S.start).slice(11, 16)
+  $("#period-end-time").value = toLocalInput(S.end).slice(11, 16)
+  if (!picker) return
+  pickerPending = null
+  pickerShown = [periodFirstDay(), periodLastDay()]
+  pickSelect(pickerShown.map(atNoon))
+  picker.setViewDate(atNoon(pickerShown[1]))
+}
+function bindPeriod() {
+  const pop = $("#period-picker")
+  pop.addEventListener("toggle", () => {
+    if (pop.open) { buildPicker(); syncPicker() }
+    else if (pickerPending) pickApply(pickerPending, pickerPending)
+  })
+  document.addEventListener("click", (e) => { if (pop.open && !e.composedPath().includes(pop)) pop.open = false })
+  const timeChanged = () => pickApply(atNoon(periodFirstDay()), atNoon(periodLastDay()))
+  $("#period-start-time").onchange = timeChanged
+  $("#period-end-time").onchange = timeChanged
+  $$("[data-quick]").forEach((b) => (b.onclick = () => { pop.open = false; quickRange(b.dataset.quick) }))
+  $("#period-prev").onclick = () => shiftPeriod(-1)
+  $("#period-next").onclick = () => shiftPeriod(1)
+  $("#period-now").onclick = goNow
+}
+
+// -- the current position
+// The newest fix of the person on screen, drawn as a blue dot; the button beside the period jumps to it.
+async function refreshLive() {
+  await loadUsers()
+  const u = currentUser()
+  S.live = null
+  if (u?.last) {
+    const pts = await api("api/points?" + new URLSearchParams({ from: u.last - 1, to: u.last + 1, max: 5, ...userParam() })).catch(() => null)
+    const p = pts?.at(-1)
+    if (p) S.live = { ts: p[0], lat: p[1], lon: p[2] }
+  }
+  drawLive()
+}
+function drawLive() {
+  // A fix older than a few hours says where they were, not where they are.
+  const fresh = S.live && Date.now() / 1000 - S.live.ts < 3 * 3600
+  setData("now", fresh ? { type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [S.live.lon, S.live.lat] } }] } : EMPTY)
+  const b = $("#period-now")
+  b.title = S.live ? `Go to today and the current position (${fresh ? "seen" : "last seen"} ${fmt.short.format(new Date(S.live.ts * 1000))})` : "Jump to today"
+}
+async function goNow() {
+  const here = todayYmd()
+  if (S.day !== here || S.panel !== "timeline" || !periodIsDay()) await selectDay(here, false)
+  if (S.live && map) { map.stop(); map.flyTo({ center: [S.live.lon, S.live.lat], zoom: Math.max(map.getZoom(), 15), duration: 700 }) }
+}
+
+// ---------------------------------------------------------------- the replay bar and the timeline list
+// The bar at the foot of the map says where in the day you are. This is what that does to the stops on the map and
+// the rows of the list: the stop or journey under the playhead lights up in both, and the list scrolls to it.
+let seekRow = null // "day|idx" of the row last lit
+function onReplayEntry(hit) {
+  const key = hit ? `${hit.day}|${hit.idx}` : null
+  if (key === seekRow) return
+  seekRow = key
+  $$("#timeline-feed-frame .seek-hl").forEach((r) => r.classList.remove("seek-hl"))
+  // Only the day the timeline shows has rows and stops to light.
+  const here = hit && S.panel === "timeline" && S.dayData?.date === hit.day
+  if (!here) { if (map?.getLayer("routes")) entryUnhover(); return }
+  entryHover({ dataset: { idx: hit.idx } })
+  const row = $(`#timeline-feed-frame [data-idx="${hit.idx}"]`)
+  row?.classList.add("seek-hl")
+  if (row && hit.source !== "quiet") scrollListTo(row, hit.source === "scrub")
+}
+function scrollListTo(row, instant) {
+  const main = $(".timeline-main")
+  const top = row.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop - main.clientHeight * 0.2
+  main.scrollTo({ top: Math.max(0, top), behavior: instant ? "instant" : "smooth" })
+}
+// What the list is showing, as a band on the strip: the first to the last row in view.
+let winRaf = 0
+function syncListWindow() {
+  cancelAnimationFrame(winRaf)
+  winRaf = requestAnimationFrame(() => {
+    const main = $(".timeline-main")
+    if (S.panel !== "timeline" || !main) return replay.showWindow(null)
+    const box = main.getBoundingClientRect()
+    const rows = [...main.querySelectorAll("[data-idx][data-started-at]")].filter((r) => { const b = r.getBoundingClientRect(); return b.height && b.bottom > box.top + 2 && b.top < box.bottom - 2 })
+    if (!rows.length) return replay.showWindow(null)
+    replay.showWindow(Math.min(...rows.map((r) => Number(r.dataset.startedAt))), Math.max(...rows.map((r) => Number(r.dataset.endedAt))))
+  })
+}
+document.addEventListener("replay:strip", syncListWindow)
+// Scrolling the list by hand moves the playhead to the first stop or journey in view.
+let seekScrollRaf = 0, listHandUntil = 0
+function bindSeekScroll() {
+  const main = $(".timeline-main")
+  // Only a hand on the list counts, so the list's own scrolling for the bar never moves the playhead back.
+  const hand = () => { listHandUntil = performance.now() + 700 }
+  for (const ev of ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"]) main.addEventListener(ev, hand, { passive: true })
+  main.addEventListener("scroll", syncListWindow, { passive: true })
+  window.addEventListener("resize", syncListWindow)
+  main.addEventListener("scroll", () => {
+    if (performance.now() > listHandUntil || replay.scrubbing || seekScrollRaf) return
+    seekScrollRaf = requestAnimationFrame(() => {
+      seekScrollRaf = 0
+      // The same line the bar scrolls a row to, a fifth of the way down.
+      const box = main.getBoundingClientRect(), edge = box.top + main.clientHeight * 0.2 - 4
+      const row = [...main.querySelectorAll("[data-idx][data-started-at]")].find((r) => r.getBoundingClientRect().bottom > edge)
+      if (row) replay.follow(Number(row.dataset.startedAt))
+    })
+  }, { passive: true })
+}
+
+// ---------------------------------------------------------------- panel
+// The icon rail doubles as the tab strip; the panel opens beside it, and the timeline is the wider one.
+const PANEL_TITLES = { timeline: "Timeline", layers: "Layers", search: "Search" }
+let fitRange = false // the next period opened on the timeline frames the map on it (a trip)
+function openPanel(tab, toggle = true) {
+  toolsMenu(false)
+  if (S.panel === tab && toggle) return closePanel()
+  const leavingTimeline = S.panel === "timeline" && tab !== "timeline"
+  S.panel = tab
+  if (leavingTimeline) leaveTimeline()
+  $("#panel").classList.add("open")
+  $("#panel").inert = false
+  $("#map").classList.add("panel-open")
+  $("#panel").classList.toggle("timeline-expanded", tab === "timeline")
+  $("#map").classList.toggle("panel-timeline-expanded", tab === "timeline")
+  applyTlLayout()
+  $("#panel-title").textContent = PANEL_TITLES[tab]
+  $$(".tab-content").forEach((t) => t.classList.toggle("active", t.dataset.tab === tab))
+  $$(".map-button-cluster__btn[data-tab]").forEach((b) => {
+    b.classList.toggle("map-button-cluster__btn--active", b.dataset.tab === tab)
+    b.setAttribute("aria-expanded", b.dataset.tab === tab)
+  })
+  resizeAfterSlide()
+  if (tab === "timeline") {
+    if (periodIsDay()) selectDay(S.day || periodFirstDay(), true)
+    else { const fit = fitRange; fitRange = false; showRange(fit) }
+  }
+  if (tab === "layers") renderLayers()
+  if (tab === "search") setTimeout(() => $("#place-search").focus(), 50)
+}
+// The timeline is a light companion to the map, not a page over it. Desktop: a narrow side panel that
+// widens on request. Phone: a bottom sheet with three heights (a peek, half the screen, all of it) that
+// the map shows above. "full" is the whole panel with search, tags and day statistics, as before.
+const phoneQuery = matchMedia("(max-width: 768px)")
+const TL_LEVELS = { phone: ["peek", "half", "full"], desktop: ["compact", "full"] }
+const tlLevels = () => (phoneQuery.matches ? TL_LEVELS.phone : TL_LEVELS.desktop)
+function tlLevel() {
+  const key = phoneQuery.matches ? "tlsheet" : "tlsize"
+  const v = store.get(key, null)
+  return tlLevels().includes(v) ? v : tlLevels()[0]
+}
+function setTlLevel(level) {
+  store.set(phoneQuery.matches ? "tlsheet" : "tlsize", level)
+  applyTlLayout()
+}
+// How much of the map the sheet covers, so the camera centres on what is left in view.
+const SHEET_PEEK = 64
+function sheetHeight(level) {
+  return level === "peek" ? SHEET_PEEK : level === "half" ? Math.round(innerHeight * 0.46) : 0
+}
+function applyTlLayout() {
+  const on = S.panel === "timeline"
+  const level = on ? tlLevel() : ""
+  const sheet = on && phoneQuery.matches
+  $("#panel").dataset.tl = level
+  $("#map").dataset.tl = level
+  $("#panel").classList.toggle("tl-sheet", sheet)
+  $("#panel").style.removeProperty("--sheet-h")
+  const btn = $("#panel-size")
+  btn.hidden = !on
+  if (on) {
+    const levels = tlLevels()
+    const more = level !== levels.at(-1)
+    btn.innerHTML = icon(phoneQuery.matches ? (more ? "chevron-up" : "chevron-down") : more ? "maximize-2" : "minimize-2", "w-4 h-4")
+    const label = phoneQuery.matches ? (more ? "Show more" : "Show less") : more ? "Show more: search, tags and day statistics" : "Show less"
+    btn.title = btn.ariaLabel = label
+  }
+  const covered = sheet && level !== "full" ? sheetHeight(level) : 0
+  // The Replay bar sits on the sheet's top edge, so the map is covered by both.
+  document.documentElement.style.setProperty("--sheet-bottom", `${covered}px`)
+  fitMapInset()
+  syncListWindow()
+  resizeAfterSlide()
+}
+// The part of the map the sheet and the Replay bar cover at the bottom, so the camera centres on what is left.
+function fitMapInset() {
+  const sheet = parseFloat(document.documentElement.style.getPropertyValue("--sheet-bottom")) || 0
+  const dock = phoneQuery.matches && sheet >= 0 ? $("#replay-dock").offsetHeight + 8 : 0
+  const covered = S.panel === "timeline" && phoneQuery.matches && tlLevel() !== "full" ? sheet + dock : phoneQuery.matches ? dock : 0
+  document.documentElement.style.setProperty("--covered-bottom", `${covered}px`)
+  // On a desktop the card floats over the left of the map, so the camera keeps what is left in view.
+  const wrap = $("#map-wrap")
+  const left = S.panel && !phoneQuery.matches ? 12 + 54 + (parseFloat(getComputedStyle(wrap).getPropertyValue("--panel-w")) || 480) + 8 : 0
+  setMapInset(S.panel === "timeline" && phoneQuery.matches && tlLevel() !== "full" ? sheet + dock : 0, left)
+}
+function bindReplayLift() {
+  new MutationObserver(() => requestAnimationFrame(fitMapInset)).observe($("#replay-dock"), { attributes: true, attributeFilter: ["class"] })
+}
+function setMapInset(bottom, left = 0) {
+  const pad = map?.getPadding()
+  if (pad && (Math.abs(pad.bottom - bottom) > 1 || Math.abs(pad.left - left) > 1)) map.easeTo({ padding: { top: 0, left, right: 0, bottom }, duration: 300 })
+}
+function cycleTl() {
+  const levels = tlLevels()
+  const i = levels.indexOf(tlLevel())
+  // On a phone the button climbs and then drops back to half; on desktop it flips.
+  const next = phoneQuery.matches ? (i === levels.length - 1 ? "half" : levels[i + 1]) : levels[(i + 1) % levels.length]
+  setTlLevel(next)
+}
+// Dragging the grip or the header moves the sheet; letting go snaps to the nearest height.
+function bindSheetDrag() {
+  const handle = $("#panel-header")
+  const panel = $("#panel")
+  let y0 = 0, h0 = 0, moved = false, dragging = false
+  handle.addEventListener("pointerdown", (e) => {
+    if (!panel.classList.contains("tl-sheet") || e.target.closest("button")) return
+    dragging = true
+    moved = false
+    y0 = e.clientY
+    h0 = panel.getBoundingClientRect().height
+    handle.setPointerCapture(e.pointerId)
+    panel.classList.add("dragging")
+  })
+  handle.addEventListener("pointermove", (e) => {
+    if (!dragging) return
+    const dy = y0 - e.clientY
+    if (Math.abs(dy) > 6) moved = true
+    if (moved) panel.style.setProperty("--sheet-h", `${Math.max(SHEET_PEEK, Math.min(innerHeight, h0 + dy))}px`)
+  })
+  const end = (e) => {
+    if (!dragging) return
+    dragging = false
+    panel.classList.remove("dragging")
+    if (!moved) { panel.style.removeProperty("--sheet-h"); return cycleTl() }
+    const h = panel.getBoundingClientRect().height
+    const snaps = { peek: SHEET_PEEK, half: innerHeight * 0.46, full: innerHeight }
+    setTlLevel(Object.keys(snaps).reduce((a, b) => (Math.abs(snaps[b] - h) < Math.abs(snaps[a] - h) ? b : a)))
+  }
+  handle.addEventListener("pointerup", end)
+  handle.addEventListener("pointercancel", end)
+}
+// Tools is a menu that flies out beside the rail, level with its button, rather than a panel.
+function toolsMenu(open = $("#tools-pop").hidden) {
+  const pop = $("#tools-pop"), btn = $("#btn-tools")
+  if (open === !pop.hidden) return
+  if (open) {
+    const edit = $("#tool-edit b")
+    edit.textContent = S.editing ? "Stop editing points" : "Edit points"
+    const wrap = $("#map-wrap").getBoundingClientRect(), b = btn.getBoundingClientRect()
+    pop.hidden = false
+    pop.style.left = `${b.right - wrap.left + 10}px`
+    pop.style.top = `${Math.max(8, Math.min(b.top - wrap.top - 6, wrap.height - pop.offsetHeight - 8))}px`
+    pop.querySelector("button").focus({ preventScroll: true })
+  } else pop.hidden = true
+  btn.classList.toggle("map-button-cluster__btn--active", open)
+  btn.setAttribute("aria-expanded", open)
+}
+function bindTools() {
+  $("#btn-tools").onclick = (e) => { e.stopPropagation(); toolsMenu() }
+  // Choosing anything closes the menu; so does clicking away.
+  $("#tools-pop").addEventListener("click", (e) => { if (e.target.closest("button")) toolsMenu(false) })
+  document.addEventListener("click", (e) => { if (!e.target.closest("#tools-pop, #btn-tools")) toolsMenu(false) })
+  $("#tools-pop").addEventListener("keydown", (e) => {
+    const items = [...$$("#tools-pop button")], i = items.indexOf(document.activeElement)
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus() }
+    else if (e.key === "Escape") { e.stopPropagation(); toolsMenu(false); $("#btn-tools").focus() }
+    else if (e.key === "Tab") toolsMenu(false)
+  })
+}
+function closePanel() {
+  const wasTimeline = S.panel === "timeline"
+  S.panel = null
+  fitMapInset()
+  syncListWindow()
+  document.documentElement.style.setProperty("--sheet-bottom", "0px")
+  $("#panel").classList.remove("open", "timeline-expanded")
+  $("#panel").inert = true
+  $("#map").classList.remove("panel-open", "panel-timeline-expanded")
+  $$(".map-button-cluster__btn[data-tab]").forEach((b) => { b.classList.remove("map-button-cluster__btn--active"); b.setAttribute("aria-expanded", "false") })
+  resizeAfterSlide()
+  if (wasTimeline) leaveTimeline()
+}
+function leaveTimeline() {
+  S.dayData = null
+  clearSelection()
+  drawDayOnMap(false)
+}
+// The map container animates its width (0.3 s); keep the canvas in step.
+let slideUntil = 0
+function resizeAfterSlide() {
+  const t0 = performance.now()
+  slideUntil = t0 + 320
+  const step = () => { map?.resize(); if (performance.now() < slideUntil) requestAnimationFrame(step) }
+  requestAnimationFrame(step)
+}
+
+// ---------------------------------------------------------------- timeline
+// A port of Dawarich's timeline feed (map/timeline_feeds/*.html.erb and
+// timeline_feed_controller.js): one day, or a period read like a diary.
+let geocodeRetry = 0
+const frame = () => $("#timeline-feed-frame")
+async function selectDay(day, fit) {
+  if (day > todayYmd()) day = todayYmd()
+  S.day = day
+  S.selectedVisit = null
+  geocodeRetry = 0
+  if (S.panel !== "timeline") openPanel("timeline", false)
+  if (!periodIsDay() || periodFirstDay() !== day) setPeriod(...dayBounds(day))
+  if ($("#period-picker").open) syncPicker()
+  // The current day stays on screen, dimmed, while the next loads
+  // (Turbo's [busy] frame); an empty panel gets the spinner instead.
+  frame().toggleAttribute("busy", true)
+  const cached = dayCacheC.get(dayKey(day))
+  if (cached) showDay(cached, fit)
+  const [, data] = await Promise.all([loadPeriod(false), fetchDay(day, true)])
+  if (S.day !== day) return
+  frame().removeAttribute("busy")
+  if (!cached || JSON.stringify(cached) !== JSON.stringify(data)) showDay(data, fit && !cached)
+  setTimeout(() => { fetchDay(addDays(day, -1)); fetchDay(addDays(day, 1)) }, 300)
+}
+const dayCacheC = new Map()
+const dayKey = (day) => `${S.userId}|${day}`
+function fetchDay(day, fresh = false) {
+  const key = dayKey(day)
+  if (!fresh && dayCacheC.has(key)) return Promise.resolve(dayCacheC.get(key))
+  return api("api/day?" + new URLSearchParams({ date: day, tz: S.tz, ...userParam() }))
+    .then((d) => { d.date = day; if (!d.geocoding_pending && day !== ymdOf(new Date())) dayCacheC.set(key, d); return d })
+    .catch((e) => ({ error: e.message, date: day }))
+}
+function showDay(data, fit) {
+  S.dayData = data.error ? null : data
+  clearSelection()
+  renderDay(data)
+  drawDayOnMap(fit)
+  // Addresses arrive one a second or slower. Keep asking while they do, gently, and more slowly when the
+  // service is refusing; the rows and a notice say what is going on, so it never just sits there.
+  if (data.geocoding_pending > 0 && geocodeRetry < 60) {
+    const day = S.day
+    const slow = data.geocoding?.state === "failing" || data.geocoding?.state === "waiting"
+    setTimeout(async () => {
+      if (S.day !== day || S.panel !== "timeline") return
+      geocodeRetry++
+      const again = await fetchDay(day)
+      if (S.day === day && !again.error && !$$("#timeline-feed-frame .visit-row__editor:not(.hidden), #timeline-feed-frame .track-info-panel:not(.hidden)").length) showDay(again, false)
+    }, slow ? 20000 : Math.min(2500 + geocodeRetry * 1500, 15000))
+  }
+}
+
+// What the timeline says while a stop's address is on its way, or is not coming.
+function geocodeLabel(g, pending) {
+  if (g?.state === "failing") return "Address lookup isn't working"
+  if (g?.state === "waiting") return "Address lookup is waiting…"
+  return pending > 1 ? `Looking up address… (${pending} waiting)` : "Looking up address…"
+}
+function geocodeNotice(d) {
+  const g = d.geocoding
+  if (!g || (g.state !== "failing" && g.state !== "waiting")) return ""
+  const why = /429/.test(g.error || "") ? "the address service asked for a pause" : g.error || "the address service did not answer"
+  const mins = g.retry_at ? Math.max(1, Math.round((g.retry_at * 1000 - Date.now()) / 60000)) : 0
+  return `<div class="geo-notice" role="status">${icon("circle-alert", "w-4")}<span>${g.state === "failing" ? "Addresses aren't loading" : "Address lookup is waiting"}: ${esc(why)}.${mins ? ` Trying again in about ${mins} min.` : ""}
+    <button type="button" class="link-btn" data-geo-retry>Try again now</button> · <a class="link" href="#settings/services">Address settings</a></span></div>`
+}
+
+// -- pieces of a day
+const legExtra = (sec) => { const min = Math.floor(sec / 60); return min <= 0 ? 0 : Math.min(48, Math.round(Math.sqrt(min) * 3.2)) }
+const visitStays = (d) => (d?.entries || []).filter((e) => e.kind === "stay")
+const shortName = (e) => (e.place || e.address?.label || "").split(",")[0].trim()
+function factsLine(d) {
+  const names = []
+  for (const e of visitStays(d)) { const n = shortName(e); if (n && names.at(-1) !== n) names.push(n) }
+  if (!names.length) return ""
+  let route = names.slice(0, 6).join(" → ")
+  if (names.length > 6) route += " → …"
+  return d.distance_m > 0 ? `${route} · ${dist(d.distance_m)}` : route
+}
+const movingSeconds = (e) => (e.segments?.length ? e.segments.filter((s) => s.mode !== "stationary").reduce((t, s) => t + (s.end - s.start), 0) : e.end - e.start)
+function modeDistances(d) {
+  const by = {}
+  for (const e of (d.entries || []).filter((x) => x.kind === "move")) {
+    for (const sg of e.segments?.length ? e.segments : [{ mode: e.mode, distance_m: e.distance_m }]) {
+      if (sg.mode !== "stationary" && sg.distance_m > 0) by[sg.mode] = (by[sg.mode] || 0) + sg.distance_m
+    }
+  }
+  return Object.entries(by).sort((a, b) => b[1] - a[1])
+}
+const visitLabel = (n) => `${n} ${n === 1 ? "visit" : "visits"}`
+const dayLabelLong = (day) => fmt.dayLong.format(utcDate(day))
+
+function dayNav(day) {
+  const atEnd = day >= todayYmd() ? "disabled" : ""
+  return `<div class="timeline-day-header__nav">
+    <button type="button" data-daynav="-1" title="Previous day" aria-label="Previous day" class="btn btn-ghost btn-xs btn-square">${icon("chevron-left", "w-4 h-4")}</button>
+    <div class="font-semibold text-sm text-center flex-1">${esc(dayLabelLong(day))}</div>
+    <button type="button" data-daynav="1" title="Next day" aria-label="Next day" ${atEnd} class="btn btn-ghost btn-xs btn-square">${icon("chevron-right", "w-4 h-4")}</button>
+  </div>`
+}
+function dayActions(selectable) {
+  return `<div class="timeline-day-header__actions">
+    ${selectable ? `<button type="button" class="timeline-day-action day-select-toggle tooltip tooltip-left" data-tip="Select" aria-label="Select" data-select-toggle>${icon("circle-check", "w-4 h-4")}</button>` : ""}
+    <button type="button" class="timeline-day-action tooltip tooltip-left" data-tip="Note for this day" aria-label="Note for this day" data-day-note>${icon("sticky-note", "w-4 h-4")}</button>
+    <button type="button" class="timeline-day-action tooltip tooltip-left" data-tip="Add a place here" aria-label="Add a place" data-add-place>${icon("map-pin-plus", "w-4 h-4")}</button>
+  </div>`
+}
+
+function visitRow(e, i) {
+  const status = visitStatus(e)
+  const kind = visitKind(e)
+  const secondary = e.place ? e.address?.label && e.address.label !== e.place ? e.address.label : "" : e.address?.secondary || (kind === "unknown" ? `${e.lat.toFixed(5)}, ${e.lon.toFixed(5)}` : "")
+  const geocoding = kind === "unknown" && S.dayData?.geocoding_pending > 0
+  const name = geocoding ? geocodeLabel(S.dayData.geocoding, S.dayData.geocoding_pending) : visitName(e)
+  const tokens = `${visitName(e)} ${secondary} ${e.note || ""} ${e.place_note || ""}`.toLowerCase()
+  const clip = (t) => (t.length > 160 ? t.slice(0, 157) + "…" : t)
+  const noteLine = e.note ? `<div class="visit-row__note" title="${esc(e.note)}">${icon("sticky-note", "w-3")} ${esc(clip(e.note))}</div>`
+    : e.place_note ? `<div class="visit-row__note visit-row__note--place" title="About this place: ${esc(e.place_note)}">${icon("info", "w-3")} ${esc(clip(e.place_note))}</div>` : ""
+  return `<li class="visit-row${status === "suggested" ? " visit-row--subdued" : ""}" data-idx="${i}" data-status="${status}" tabindex="0" role="button"
+      data-entry-type="visit" data-started-at="${e.start}" data-ended-at="${e.end}" data-group="${esc((e.group || "").toLowerCase())}" data-search-tokens="${esc(tokens)}" aria-label="${esc(name)} · ${hm(e.start)}">
+    <span class="visit-row__check"><input type="checkbox" data-check="${i}" aria-label="Select visit for merge" tabindex="-1"></span>
+    <div class="visit-row__time">${hm(e.start)}</div>
+    <div class="visit-row__rail"><span class="visit-status-dot"></span></div>
+    <div class="visit-row__content">
+      <div class="visit-row__title"><span>${esc(name)}</span>${kind !== "unknown" && !geocoding ? `<a class="visit-row__stats" href="#place/p/${encodeURIComponent(visitName(e))}/all" title="Visit history, trends and times for ${esc(visitName(e))}" aria-label="Place stats for ${esc(visitName(e))}">${icon("chart-column", "w-3 h-3")}<span>Place stats</span></a>` : ""}</div>
+      <div class="visit-row__meta">
+        ${localChip(e.start, e.tz)}
+        ${e.group && e.group.toLowerCase() !== (e.place || "").toLowerCase() ? `<a class="group-chip" href="#place/g/${encodeURIComponent(e.group)}/all" title="Counts as ${esc(e.group)} · see everything about it">${esc(e.group)}</a>` : ""}
+        ${secondary ? `<span class="visit-row__address">${esc(secondary)}</span>` : ""}
+        <span class="visit-row__points">${e.points} pts</span>
+        ${status === "suggested" ? `<span class="visit-tag" title="Not confirmed yet: open ✎ to confirm, rename or drop it"><span class="visit-tag__dot" style="background-color:#f59e0b"></span>review</span>` : ""}
+      </div>
+      ${noteLine}
+    </div>
+    <div class="visit-row__actions">
+      <button type="button" class="visit-edit-btn" data-edit="${i}" aria-expanded="false" title="Edit">${icon("square-pen", "w-3 h-3")}<span class="sr-only">Edit</span></button>
+      <span class="visit-row__duration">${durShort(e.end - e.start)}</span>
+    </div>
+  </li>`
+}
+function journeyRow(e, i) {
+  const m = mode(e.mode)
+  const moving = movingSeconds(e)
+  const span = e.end - e.start
+  const duration = moving > 0 && moving < span * 0.8 ? `${durShort(moving)} moving` : durShort(span)
+  return `<div class="timeline-entry timeline-entry--journey" style="--tl-leg-extra: ${legExtra(span)}px" data-idx="${i}"
+      data-entry-type="journey" data-started-at="${e.start}" data-ended-at="${e.end}">
+    <div class="journey-leg cursor-pointer" data-leg="${i}">
+      <div class="journey-leg__time">${hm(e.start)}</div>
+      <div class="journey-leg__rail-col" aria-hidden="true"></div>
+      <div class="journey-leg__summary">
+        <span class="journey-leg__verb">${esc(m.verb)}</span>
+        ${e.distance_m > 0 ? `<span class="journey-leg__sep">·</span><span>${dist(e.distance_m)}</span>` : ""}
+        <span class="journey-leg__sep">·</span><span>${duration}</span>
+        ${localChip(e.start, e.tz, "left ") + (e.tz_end ? localChip(e.end, e.tz_end, "arrived ") : "")}
+      </div>
+      ${icon("chevron-down", "journey-leg__chevron track-info-chevron")}
+    </div>
+    <div class="hidden track-info-panel" data-track-frame="${i}"></div>
+  </div>`
+}
+function gapRow(from, to) {
+  return `<div class="timeline-entry timeline-entry--gap" style="--tl-leg-extra: ${legExtra(to - from)}px" data-entry-type="gap">
+    <div class="gap-leg"><div class="gap-leg__time">${hm(from)}</div><div class="gap-leg__rail-col" aria-hidden="true"></div>
+    <div class="gap-leg__summary">${durShort(to - from)} untracked</div><span></span></div></div>`
+}
+function entryRows(d) {
+  let rows = ""
+  let prevEnd = null
+  d.entries.forEach((e, i) => {
+    // An interior stretch with no record at all reads as a dotted rail.
+    if (prevEnd !== null && e.start - prevEnd >= 3600) rows += gapRow(prevEnd, e.start)
+    rows += e.kind === "stay" ? visitRow(e, i) : journeyRow(e, i)
+    prevEnd = e.end
+  })
+  return rows
+}
+function selectionBar() {
+  return `<div class="selection-bar" id="selection-bar" ${S.selecting ? "" : "hidden"}>
+    <span class="selection-bar__count" id="sel-count">Select visits</span>
+    <span class="selection-bar__actions">
+      <button type="button" class="selection-bar__action selection-bar__merge" data-selact="merged" title="Combine the selected visits into one" disabled>Merge</button>
+      <button type="button" class="selection-bar__action selection-bar__confirm" data-selact="confirmed" title="Mark the selected visits as real" disabled>Confirm</button>
+      <button type="button" class="selection-bar__action selection-bar__delete" data-selact="declined" title="Remove the visit grouping; your location points stay" disabled>Delete</button>
+      <button type="button" class="selection-bar__cancel" id="sel-cancel" title="Cancel" aria-label="Cancel">${icon("x", "w-3.5 h-3.5")}</button>
+    </span>
+  </div>`
+}
+function dayModes(d) {
+  const md = modeDistances(d)
+  const moving = (d.entries || []).filter((e) => e.kind === "move").reduce((t, e) => t + movingSeconds(e), 0)
+  if (!md.length && !moving) return ""
+  return `<div class="timeline-day-modes">
+    ${md.map(([k, v]) => `<span class="mode-chip">${icon(mode(k).icon, "mode-chip__icon")}<span class="sr-only">${esc(mode(k).label)}</span>${dist(v)}</span>`).join("")}
+    ${moving ? `<span class="mode-chip mode-chip--muted">${durShort(moving)} moving</span>` : ""}
+  </div>`
+}
+// The visits, journeys, selection bar and footer of a day (shared by the
+// single day and a day opened inside a period).
+function dayNoteBlock(d) {
+  return d.day_note ? `<div class="day-note">${icon("sticky-note", "w-4")}<span>${esc(d.day_note)}</span><button type="button" class="link-btn" data-day-note>Edit</button></div>` : ""
+}
+function dayBody(d, { range = false } = {}) {
+  if (d.error || !d.entries?.length) {
+    const who = currentUser()
+    return `${dayNoteBlock(d)}<div class="text-center muted py-8"><p class="text-sm">${d.error ? esc(d.error) : "No visits tracked this day."}</p>
+      <p class="text-xs mt-1">Visits are auto-detected from ${who ? esc(who.name) + "'s" : "your"} location data.</p></div>${reviewFooter(d)}`
+  }
+  return `${geocodeNotice(d)}${dayNoteBlock(d)}${dayModes(d)}
+    ${selectionBar()}
+    <ol class="timeline-entries" id="entries">${entryRows(d)}</ol>
+    <div class="timeline-entries-empty-filtered hidden" id="empty-filtered"><p class="text-sm">No visits match the current search.</p><button type="button" class="btn btn-ghost btn-xs" id="clear-filters">Clear search</button></div>
+    ${reviewFooter(d)}
+    ${range ? "" : `<footer class="timeline-day-footer">
+      <button type="button" class="btn btn-ghost btn-xs btn-square" data-daynav="-1" title="Previous day" aria-label="Previous day">${icon("chevron-left", "w-4 h-4")}</button>
+      <button type="button" class="btn btn-ghost btn-xs btn-square" data-daynav="1" title="Next day" aria-label="Next day" ${S.day >= todayYmd() ? "disabled" : ""}>${icon("chevron-right", "w-4 h-4")}</button>
+    </footer>`}`
+}
+
+let renderedDay = null
+function renderDay(data) {
+  const main = $(".timeline-main")
+  const keep = renderedDay === S.day ? main.scrollTop : 0
+  renderedDay = S.day
+  const d = data || { entries: [] }
+  const n = visitStays(d).length
+  const facts = d.error ? "" : factsLine(d)
+  frame().innerHTML = `<div class="timeline-day" data-day="${S.day}" data-selection-mode="${S.selecting}">
+    <div class="timeline-day-header">
+      <div class="timeline-day-header__top">${dayNav(S.day)}${dayActions(n >= 2)}</div>
+      ${d.entries?.length ? `<p class="timeline-day-header__summary"><span>${visitLabel(n)}</span>${facts ? ` · <span class="timeline-day-facts">${esc(facts)}</span>` : ""}</p>` : ""}
+    </div>
+    ${dayBody(d)}
+  </div>`
+  main.scrollTo({ top: keep, behavior: "instant" })
+  afterRender(d)
+}
+function afterRender(d) {
+  paintTags(visitStays(d))
+}
+// Groups (Home, Work…) and named places as chips that filter the visits shown.
+function paintTags(stays) {
+  const named = [...new Set(stays.filter((s) => s.place).map((s) => s.place))]
+  const groups = [...new Map(stays.filter((s) => s.group).map((s) => [s.group.toLowerCase(), s.group])).values()]
+  $("#place-tags-section").hidden = !named.length && !groups.length
+  $("#place-tags").innerHTML = groups.map((g) => `<button type="button" class="tag-chip tag-chip--toggle tag-chip--group" style="background-color: ${groupColor(g)};" data-group="${esc(g.toLowerCase())}" aria-pressed="false" title="Show only visits in the group ${esc(g)}">${esc(g)}</button>`).join("") + named.map((p) => `<button type="button" class="tag-chip tag-chip--toggle" style="background-color: #16a34a;" data-tag="${esc(p.toLowerCase())}" aria-pressed="false">${esc(p)}</button>`).join("")
+  applyVisitFilters()
+}
+
+// -- a period of several days, read like a diary from its latest day back
+let rangeReq = 0
+const rangeDays = new Map() // the days the diary on screen was built from, by date
+async function showRange(fit) {
+  const req = ++rangeReq
+  renderedDay = null
+  S.day = null
+  S.dayData = null
+  clearSelection()
+  drawDayOnMap(false)
+  const days = periodDayList()
+  frame().toggleAttribute("busy", true)
+  const [, all] = await Promise.all([loadPeriod(fit), Promise.all(days.map((d) => fetchDay(d)))])
+  if (req !== rangeReq) return
+  frame().removeAttribute("busy")
+  rangeDays.clear()
+  all.forEach((d) => rangeDays.set(d.date, d))
+  const withData = all.filter((d) => !d.error && d.entries?.length)
+  const visits = withData.reduce((t, d) => t + visitStays(d).length, 0)
+  const f = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" })
+  const label = f.formatRange ? f.formatRange(atNoon(days[0]), atNoon(days.at(-1))) : `${days[0]} – ${days.at(-1)}`
+  const clamped = periodDayList(400).length > days.length
+  frame().innerHTML = `<div>
+    <div class="timeline-range-head" data-range-start="${days[0]}" data-range-end="${days.at(-1)}">
+      <div class="min-w-0">
+        <div class="font-semibold text-sm">${esc(label)}</div>
+        <div class="timeline-range-head__meta">${days.length} days · ${visitLabel(visits)}</div>
+        ${clamped ? `<div class="timeline-range-head__meta">Showing the latest ${days.length} days</div>` : ""}
+      </div>
+      <div class="flex items-center gap-1"><button type="button" class="btn btn-ghost btn-xs" id="all-days" hidden>All days</button></div>
+    </div>
+    ${withData.length ? withData.slice().reverse().map(diaryDay).join("") : `<div class="timeline-day"><div class="text-center muted py-8"><p class="text-sm">No visits tracked in this period.</p></div></div>`}
+  </div>`
+  $(".timeline-main").scrollTo({ top: 0, behavior: "instant" })
+  paintTags(withData.flatMap(visitStays))
+}
+function diaryDay(d) {
+  const date = utcDate(d.date)
+  const n = visitStays(d).length
+  const facts = factsLine(d)
+  return `<section class="timeline-diary-day"><details class="timeline-day" name="timeline-range-day" data-day="${d.date}">
+    <summary class="timeline-day-header timeline-day-header--range timeline-diary-head">
+      <span class="timeline-diary-head__number">${date.getUTCDate()}</span>
+      <span class="min-w-0">
+        <span class="timeline-diary-head__weekday">${esc(new Intl.DateTimeFormat(undefined, { weekday: "long", timeZone: "UTC" }).format(date))}</span>
+        <span class="timeline-diary-head__month">${esc(fmt.month.format(date))}</span>
+      </span>
+      <span class="timeline-day-header__meta ml-auto"><span>${visitLabel(n)}</span>${icon("chevron-down", "timeline-day-chevron")}</span>
+      ${facts ? `<span class="timeline-diary-head__facts">${esc(facts)}</span>` : ""}
+    </summary>
+    <div class="timeline-diary-body"></div>
+  </details></section>`
+}
+// Opening a day of the period selects it on the map; closing it goes back.
+async function rangeDayToggled(det) {
+  const day = det.dataset.day
+  if (det.open) {
+    // Days that are today's, or still waiting for their addresses, are not kept in the cache, so the day the
+    // heading was drawn from is used; and a day still waiting for addresses is fetched again to pick them up.
+    let d = dayCacheC.get(dayKey(day)) ?? rangeDays.get(day)
+    if (!d || d.geocoding_pending > 0) {
+      d = await fetchDay(day, true)
+      rangeDays.set(day, d)
+      if (!det.open) return
+    }
+    S.day = day
+    S.dayData = d && !d.error ? d : null
+    clearSelection()
+    det.querySelector(".timeline-diary-body").innerHTML = `${n2(d) >= 2 ? `<div class="flex justify-end px-2">${dayActions(true)}</div>` : ""}${dayBody(d || { entries: [] }, { range: true })}`
+    $("#all-days").hidden = false
+    drawDayOnMap(!keepCamera)
+    keepCamera = false
+    applyVisitFilters()
+    setTimeout(() => det.scrollIntoView({ block: "start", behavior: "smooth" }), 50)
+  } else if (!$("details.timeline-day[open]")) {
+    det.querySelector(".timeline-diary-body").innerHTML = ""
+    S.day = null
+    S.dayData = null
+    clearSelection()
+    $("#all-days").hidden = true
+    drawDayOnMap(false)
+    fitToPoints(S.points)
+  } else det.querySelector(".timeline-diary-body").innerHTML = ""
+}
+// Replay crossing into another day of the period opens that day, leaving
+// the camera with the replay (timeline_feed_controller.js selectInRange).
+let keepCamera = false
+document.addEventListener("replay:day-changed", (e) => {
+  const det = $(`#timeline-feed-frame details.timeline-day[data-day="${e.detail.day}"]`)
+  if (!det || det.open) return
+  keepCamera = true
+  det.open = true
+})
+const n2 = (d) => visitStays(d).length
+function stepRangeDay(dir) {
+  const days = $$("details.timeline-day[name]").sort((a, b) => (a.dataset.day < b.dataset.day ? -1 : 1))
+  const next = days[days.findIndex((x) => x.open) + dir]
+  if (next) next.open = true
+}
+
+// Declined and merged visits leave the list; this lets you take them back.
+function reviewFooter(data) {
+  const rs = (data?.reviews || []).filter((r) => r.status !== "confirmed")
+  if (!rs.length) return ""
+  return `<button type="button" class="timeline-lowconf-toggle" aria-expanded="false" data-review-undo>${rs.length} ${rs.length === 1 ? "visit" : "visits"} removed in review</button>
+    <ul class="review-undo" hidden>${rs.map((r) => `<li><span>${r.status === "declined" ? "Deleted" : "Merged"} ${hm(r.start)}–${hm(r.end)}</span><button type="button" class="btn btn-ghost btn-xs" data-unreview="${r.id}">${icon("undo-2", "w-3")} Undo</button></li>`).join("")}</ul>`
+}
+
+function applyVisitFilters() {
+  const q = $("#visit-search").value.trim().toLowerCase()
+  const tags = $$("#place-tags [data-tag].tag-chip--active").map((t) => t.dataset.tag)
+  const groups = $$("#place-tags [data-group].tag-chip--active").map((t) => t.dataset.group) // any of the groups chosen
+  let visible = 0, total = 0
+  $$("#timeline-feed-frame .visit-row").forEach((li) => {
+    total++
+    const tok = li.dataset.searchTokens || ""
+    const ok = (!q || tok.includes(q)) && tags.every((t) => tok.includes(t)) && (!groups.length || groups.includes(li.dataset.group || ""))
+    li.classList.toggle("visit-row--hidden", !ok)
+    if (ok) visible++
+  })
+  $("#empty-filtered")?.classList.toggle("hidden", !(total && !visible))
+}
+
+// ---- visit review --------------------------------------------------------
+async function review(status, entries, { silent } = {}) {
+  if (!entries.length) return
+  const items = status === "merged"
+    ? [{ start: entries[0].start, end: entries.at(-1).end }]
+    : entries.map((e) => ({ start: e.start, end: e.end }))
+  try {
+    const r = await api("api/visits/review", { method: "POST", body: { user: S.userId, status, items } })
+    dayCacheC.clear()
+    S.selecting = false
+    await refreshTimeline()
+    if (!silent) {
+      const what = { confirmed: "Confirmed", declined: "Deleted", merged: "Merged" }[status]
+      toast(`${what} ${status === "merged" ? entries.length + " visits" : entries.length === 1 ? "1 visit" : entries.length + " visits"}`, "success", {
+        label: "Undo",
+        fn: async () => { for (const id of r.ids) await api(`api/visits/review/${id}`, { method: "DELETE" }); dayCacheC.clear(); refreshTimeline() },
+      })
+    }
+  } catch (err) { toast(err.message, "error") }
+}
+// Reload what the timeline shows after an edit, keeping its place.
+async function refreshTimeline() {
+  if (S.panel !== "timeline") return loadPeriod(false)
+  if (periodIsDay()) return selectDay(S.day, false)
+  const open = S.day
+  await showRange(false)
+  const det = open && $(`details.timeline-day[data-day="${open}"]`)
+  if (det) det.open = true
+}
+function selectedEntries() {
+  return $$("#timeline-feed-frame [data-check]:checked").map((c) => S.dayData.entries[Number(c.dataset.check)]).sort((a, b) => a.start - b.start)
+}
+function updateSelectionBar() {
+  const sel = selectedEntries()
+  $$("#timeline-feed-frame .visit-row").forEach((r) => r.classList.toggle("visit-row--checked", !!r.querySelector("[data-check]:checked")))
+  const c = $("#sel-count")
+  if (c) c.textContent = sel.length ? `${sel.length} selected` : "Select visits"
+  $$("[data-selact]").forEach((b) => (b.disabled = b.dataset.selact === "merged" ? sel.length < 2 : !sel.length))
+}
+function setSelecting(on) {
+  S.selecting = on
+  $$("#timeline-feed-frame .timeline-day").forEach((d) => (d.dataset.selectionMode = on))
+  $$("#timeline-feed-frame .selection-bar").forEach((b) => (b.hidden = !on))
+  if (!on) $$("#timeline-feed-frame [data-check]").forEach((c) => (c.checked = false))
+  updateSelectionBar()
+}
+
+// ---------------------------------------------------------------- the day on the map
+// Visits as circles with HTML labels (Dawarich's visits layer); hovering a
+// row dims everything outside its time, as timeline_map_bridge.js does.
+let labels = []
+function drawDayOnMap(fit) {
+  seekRow = null
+  if (S.dayData) replay.feedDay(S.dayData)
+  syncListWindow()
+  if (!map?.getSource("visits")) return
+  labels.forEach((m) => m.remove())
+  labels = []
+  const d = S.dayData
+  if (!d || S.panel !== "timeline") {
+    if (map.getLayer("places-label")) map.setLayoutProperty("places-label", "visibility", S.layers.places ? "visible" : "none")
+    setData("visits", EMPTY)
+    restoreHighlight()
+    return
+  }
+  const stays = d.entries.map((e, i) => ({ e, i })).filter((x) => x.e.kind === "stay")
+  setData("visits", {
+    type: "FeatureCollection",
+    features: stays.map(({ e, i }) => ({ type: "Feature", properties: { idx: i }, geometry: { type: "Point", coordinates: [e.lon, e.lat] } })),
+  })
+  stays.forEach(({ e, i }) => {
+    const el = document.createElement("div")
+    el.className = "map-html-label map-html-label--visits"
+    el.dataset.idx = i
+    el.textContent = visitKind(e) === "unknown" ? "" : visitName(e)
+    labels.push(new maplibregl.Marker({ element: el, anchor: "top", offset: [0, 14] }).setLngLat([e.lon, e.lat]).addTo(map))
+  })
+  applyLayerVisibility()
+  if (map.getLayer("places-label")) map.setLayoutProperty("places-label", "visibility", "none")
+  dayHighlight()
+  if (fit && d.track.length) scheduleFit(d.track)
+}
+// One fit at a time, after the panel has slid in (its resize would cut a
+// running camera animation short).
+let fitTimer
+function scheduleFit(track) {
+  clearTimeout(fitTimer)
+  fitTimer = setTimeout(() => { if (!map) return; map.resize(); fitToPoints(track, 60, 800) }, Math.max(0, slideUntil - performance.now()) + 30)
+}
+const rawLegCoords = (e) => (S.dayData?.track || []).filter((p) => p[0] >= e.start - 1 && p[0] <= e.end + 1).map((p) => [p[2], p[1]])
+const legCoords = (e) => (e.kind === "move" && S.tracks?.find((t) => t.start === e.start)?.coords) || rawLegCoords(e)
+// The day's journeys as lines (a stop's own points are not a line).
+const dayLinesFC = (d) => ({
+  type: "FeatureCollection",
+  features: (d.entries || []).filter((e) => e.kind === "move").map(legCoords).filter((c) => c.length > 1)
+    .map((c) => ({ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: c } })),
+})
+const lineFC = (c) => ({ type: "FeatureCollection", features: c.length > 1 ? [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: c } }] : [] })
+
+// Inside a period, the selected day stands out and the rest steps back.
+function dayHighlight() {
+  const d = S.dayData
+  if (!d || periodIsDay()) return restoreHighlight()
+  setRouteOpacity(0.04)
+  setData("leg-hover", dayLinesFC(d))
+}
+function setRouteOpacity(o) {
+  const st = S.settings
+  for (const id of ["routes", "speed-routes"]) if (map.getLayer(id)) map.setPaintProperty(id, "line-opacity", o === null ? st.opacity : o)
+  if (map.getLayer("points")) { map.setPaintProperty("points", "circle-opacity", o ?? 1); map.setPaintProperty("points", "circle-stroke-opacity", o ?? 1) }
+}
+// sel: the row in focus (or null: none), hi/lo its and the others' opacity;
+// no arguments puts everything back.
+function setVisitOpacity(sel, hi, lo) {
+  if (!map.getLayer("visits")) return
+  const reset = hi === undefined
+  const expr = reset ? 0.9 : sel === null ? lo : ["case", ["==", ["get", "idx"], sel], hi, lo]
+  map.setPaintProperty("visits", "circle-opacity", expr)
+  map.setPaintProperty("visits", "circle-stroke-opacity", reset ? 1 : expr)
+  labels.forEach((m) => { const k = Number(m.getElement().dataset.idx); m.getElement().style.opacity = reset ? "" : k === sel ? hi : lo })
+}
+function entryHover(el) {
+  if (!S.dayData || !map) return
+  const i = Number(el.dataset.idx)
+  const e = S.dayData.entries[i]
+  if (!e) return
+  setRouteOpacity(0.08)
+  setData("leg-hover", e.kind === "move" ? lineFC(legCoords(e)) : EMPTY)
+  if (e.kind === "stay") {
+    setVisitOpacity(i, 1, 0.15)
+    if (map.getLayer("visits-halo") && S.selectedVisit === null) map.setFilter("visits-halo", ["==", ["get", "idx"], i])
+  } else setVisitOpacity(null, 0, 0.05)
+}
+function entryUnhover() {
+  if (!map) return
+  restoreHighlight()
+  if (map.getLayer("visits-halo")) map.setFilter("visits-halo", ["==", ["get", "idx"], S.selectedVisit ?? -1])
+}
+function restoreHighlight() {
+  if (!map?.getLayer("routes")) return
+  if (S.dayData && !periodIsDay()) {
+    setRouteOpacity(0.04)
+    setData("leg-hover", dayLinesFC(S.dayData))
+  } else {
+    setRouteOpacity(null)
+    setData("leg-hover", EMPTY)
+  }
+  if (S.dayData) setVisitOpacity()
+}
+
+// A selected track: white border and a flowing gradient in its color
+// (tracks_layer.js's selection + _buildFlowGradient).
+let flowRaf = 0, flowColor = "#6366f1", flowLength = 0
+function flowGradient(phase) {
+  const n = Math.max(3, Math.min(24, Math.round(flowLength / 400))), dash = 0.15, soft = 0.04
+  const hi = "rgba(255,255,255,0.5)", period = 1 / n
+  const stops = []
+  for (let i = -1; i <= n; i++) {
+    const c = (i + phase) * period, h = (dash * period) / 2
+    for (const [pos, col] of [[c - h - soft, flowColor], [c - h, hi], [c + h, hi], [c + h + soft, flowColor]]) if (pos >= 0 && pos <= 1) stops.push([pos, col])
+  }
+  stops.sort((a, b) => a[0] - b[0])
+  if (!stops.length || stops[0][0] > 0) stops.unshift([0, flowColor])
+  if (stops.at(-1)[0] < 1) stops.push([1, flowColor])
+  const expr = ["interpolate", ["linear"], ["line-progress"]]
+  stops.forEach(([p, c], k) => { if (k < stops.length - 1 && Math.abs(p - stops[k + 1][0]) < 1e-6) return; expr.push(p, c) })
+  return expr
+}
+function selectTrack(coords, color) {
+  cancelAnimationFrame(flowRaf)
+  setData("sel", lineFC(coords))
+  if (coords.length < 2) return
+  flowColor = color
+  flowLength = coords.reduce((t, c, k) => (k ? t + haversine([0, coords[k - 1][1], coords[k - 1][0]], [0, c[1], c[0]]) : 0), 0)
+  let phase = 0, last = 0, lastPaint = 0
+  const anim = (ts) => {
+    if (!map.getLayer("sel-flow")) return
+    if (last) phase = (phase + ((ts - last) / 1000) * 0.25) % 1
+    last = ts
+    if (ts - lastPaint > 33) { map.setPaintProperty("sel-flow", "line-gradient", flowGradient(phase)); lastPaint = ts }
+    flowRaf = requestAnimationFrame(anim)
+  }
+  flowRaf = requestAnimationFrame(anim)
+}
+function clearSelection() {
+  cancelAnimationFrame(flowRaf)
+  if (!map?.getSource("sel")) return
+  setData("sel", EMPTY)
+  setData("seg-hl", EMPTY)
+  setData("leg-points", EMPTY)
+}
+
+function selectVisit(idx, fly) {
+  S.selectedVisit = idx
+  const e = S.dayData?.entries[idx]
+  $$("#timeline-feed-frame .visit-row").forEach((li) => li.classList.toggle("visit-row--selected", Number(li.dataset.idx) === idx))
+  if (map.getLayer("visits-halo")) map.setFilter("visits-halo", ["==", ["get", "idx"], e?.kind === "stay" ? idx : -1])
+  if (e && fly) map.flyTo({ center: [e.lon, e.lat], zoom: 15, duration: 600 })
+}
+
+function visitPopup(idx) {
+  const e = S.dayData?.entries[idx]
+  if (!e) return
+  new maplibregl.Popup({ offset: 16, maxWidth: "300px" }).setLngLat([e.lon, e.lat]).setHTML(`
+    <div class="popup-header">${esc(visitName(e))}</div>
+    ${e.address?.secondary && !e.place ? `<div class="popup-sub">${esc(e.address.secondary)}</div>` : ""}
+    <div class="popup-row"><span class="label">Arrived</span><span class="value">${hm(e.start)}</span></div>
+    <div class="popup-row"><span class="label">Left</span><span class="value">${hm(e.end)}</span></div>
+    ${localChip(e.start, e.tz) ? `<div class="popup-row"><span class="label">There</span><span class="value">${localChip(e.start, e.tz)}</span></div>` : ""}
+    <div class="popup-row"><span class="label">Duration</span><span class="value">${durShort(e.end - e.start)}</span></div>
+    <div class="popup-row"><span class="label">Points</span><span class="value">${e.points}</span></div>
+    ${visitKind(e) !== "unknown" ? `<div class="popup-actions"><a class="btn btn-xs btn-outline" href="#place/p/${encodeURIComponent(visitName(e))}/all">${icon("chart-column", "w-3 h-3")} Place stats</a></div>` : ""}`).addTo(map)
+}
+
+// -- a journey's card: track_info + the condensed segment legs
+const SHORT_LEG = 300, STOP_GAP = 240
+function displayLegs(e) {
+  const segs = (e.segments?.length ? e.segments : [{ mode: e.mode, start: e.start, end: e.end, distance_m: e.distance_m }]).slice().sort((a, b) => a.start - b.start)
+  const moving = segs.filter((s) => s.mode !== "stationary")
+  if (!moving.length) return null
+  const units = moving.map((s) => ({ kind: s.mode === "unknown" && !s.corrected ? "uncertain" : "leg", mode: s.mode, seg: s, distance: s.distance_m || 0, start: s.start, end: s.end, short: !s.corrected && s.end - s.start < SHORT_LEG }))
+  const grouped = []
+  let run = []
+  const flush = () => { if (run.length >= 2) grouped.push({ kind: "transfer", distance: run.reduce((t, u) => t + u.distance, 0), start: run[0].start, end: run.at(-1).end, count: run.length }); else grouped.push(...run); run = [] }
+  for (const u of units) {
+    if (u.short && (!run.length || u.start - run.at(-1).end < STOP_GAP)) run.push(u)
+    else { flush(); u.short ? run.push(u) : grouped.push(u) }
+  }
+  flush()
+  const items = []
+  grouped.forEach((u, k) => {
+    if (k) { const gap = u.start - grouped[k - 1].end; if (gap >= STOP_GAP) items.push({ kind: "stop", duration: gap }) }
+    items.push(u)
+  })
+  const total = segs.at(-1).end - segs[0].start
+  const spans = []
+  let cursor = segs[0].start
+  const pct = (s) => Math.round((s / total) * 1000) / 10
+  if (total > 0) {
+    for (const u of grouped) {
+      if (u.start > cursor) spans.push({ kind: "gap", percent: pct(u.start - cursor) })
+      spans.push({ kind: u.kind === "leg" ? "mode" : "uncertain", mode: u.mode, percent: pct(u.end - u.start) })
+      cursor = u.end
+    }
+    if (segs.at(-1).end > cursor) spans.push({ kind: "gap", percent: pct(segs.at(-1).end - cursor) })
+  }
+  return { items, spans, segs }
+}
+const EDIT_MODES = ["unknown", "stationary", "walking", "running", "cycling", "driving", "bus", "train", "flying", "boat", "motorcycle"]
+const MODE_NAMES = { unknown: "Unknown", stationary: "Stationary" }
+const modeName = (m) => MODE_NAMES[m] || mode(m).label
+function modeSelect(seg, label, cls = "segment-leg__select") {
+  return `<select class="${cls}" data-setmode="${seg.start}:${seg.end}" aria-label="Transportation mode, currently ${esc(label)}">
+    ${EDIT_MODES.map((m) => `<option value="${m}"${m === seg.mode ? " selected" : ""}>${esc(modeName(m))}</option>`).join("")}
+    ${seg.corrected ? `<option value="auto">Restore auto-detection</option>` : ""}
+  </select>`
+}
+const nums = (distance, duration) => `<span class="segment-leg__nums"><span class="segment-leg__mid" aria-hidden="true">·</span>${dist(distance)}<span class="segment-leg__mid" aria-hidden="true">·</span>${durShort(duration)}</span>`
+function legsHTML(e) {
+  const dl = displayLegs(e)
+  if (!dl) return `<p class="text-sm muted">No movement detected on this track.</p>`
+  const ribbon = `<div class="segment-ribbon" aria-hidden="true">${dl.spans.map((s) => s.kind === "mode" ? `<i style="width: ${s.percent}%; background: ${modeVar(s.mode)}"></i>` : `<i class="segment-ribbon__${s.kind === "gap" ? "gap" : "uncertain"}" style="width: ${s.percent}%"></i>`).join("")}</div>`
+  const items = dl.items.map((it) => {
+    if (it.kind === "stop") return `<div class="segment-stop">stop · ${durShort(it.duration)}</div>`
+    if (it.kind === "transfer") return `<div class="segment-leg segment-leg--neutral" title="${it.count} short segments">${icon("route", "segment-leg__icon")}<span class="segment-leg__mode">transfer</span>${nums(it.distance, it.end - it.start)}</div>`
+    const label = it.kind === "uncertain" ? "moving" : modeName(it.mode)
+    return `<div class="segment-leg${it.kind === "uncertain" ? " segment-leg--neutral" : ""}" data-seg="${it.start}:${it.end}:${it.mode}">
+      ${icon(it.kind === "uncertain" ? "route" : mode(it.mode).icon, "segment-leg__icon")}
+      <form class="segment-leg__form" onsubmit="return false"><label class="segment-leg__mode segment-leg__mode--editable"><span>${esc(label)}</span>${icon("chevron-down", "segment-leg__caret")}${modeSelect(it.seg, label)}</label></form>
+      ${nums(it.distance, it.end - it.start)}
+    </div>`
+  }).join("")
+  const raw = dl.segs.map((s) => `<div class="segment-row flex items-center gap-2 py-1 text-sm" data-seg="${s.start}:${s.end}:${s.mode}">
+      ${icon(mode(s.mode).icon, "segment-row__icon")}
+      <label class="segment-row__label">${esc(modeName(s.mode))}<span class="segment-row__caret" aria-hidden="true">▾</span>${modeSelect(s, modeName(s.mode), "segment-row__select")}</label>
+      ${s.corrected ? `<span class="segment-row__edited" title="Edited by you">${icon("square-pen", "w-3 h-3")}</span>` : ""}
+      <span class="text-xs muted truncate min-w-0 tabular-nums"><span aria-hidden="true" class="opacity-40 mr-1">·</span>${dist(s.distance_m || 0)}<span aria-hidden="true" class="opacity-40 mx-1">·</span>${durShort(s.end - s.start)}</span>
+    </div>`).join("")
+  return `<div class="track-segments">
+    <div class="segment-legs">${ribbon}${items}</div>
+    <details class="segment-rawlist"><summary>All segments (${dl.segs.length})</summary><div class="segment-rawlist__rows">${raw}</div></details>
+  </div>`
+}
+function trackCard(e, idx) {
+  const n = S.dayData.entries.slice(0, idx + 1).filter((x) => x.kind === "move").length
+  const avg = e.avg_kmh || (e.end > e.start ? (e.distance_m / (e.end - e.start)) * 3.6 : 0)
+  return `<div class="track-info-card">
+    <div class="track-info-card__id">Track #${n}</div>
+    <div class="track-info-stats">
+      <span><span class="track-info-stats__label">Dist</span> <strong>${dist(e.distance_m)}</strong></span>
+      <span><span class="track-info-stats__label">Avg</span> <strong>${speed(avg)}</strong></span>
+      ${e.max_kmh ? `<span><span class="track-info-stats__label">Max</span> <strong>${speed(e.max_kmh)}</strong></span>` : ""}
+      <span class="track-info-mode capitalize">${esc(modeName(e.mode))}</span>
+    </div>
+    <div class="track-info-actions">
+      <label class="track-info-toggle"><input type="checkbox" class="toggle toggle-xs toggle-success" data-showpts="${idx}"><span>Show points</span></label>
+      <button type="button" class="btn btn-xs btn-ghost gap-1 px-2" data-replayleg="${idx}">${icon("play", "w-3 h-3")}<span>Replay</span></button>
+      <button type="button" class="btn btn-xs btn-ghost gap-1 px-2 text-error" data-delleg="${idx}" title="Delete the points of this track">${icon("trash-2", "w-3 h-3")}<span>Delete</span></button>
+    </div>
+    <div class="track-info-segments track-segments-list">${legsHTML(e)}</div>
+  </div>`
+}
+function toggleLeg(row) {
+  const idx = Number(row.dataset.leg)
+  const panel = row.parentElement.querySelector("[data-track-frame]")
+  const chevron = row.querySelector(".track-info-chevron")
+  const opening = panel.classList.contains("hidden")
+  $$("#timeline-feed-frame .track-info-panel:not(.hidden)").forEach((p) => {
+    p.classList.add("hidden")
+    const c = p.parentElement.querySelector(".track-info-chevron")
+    if (c) c.style.transform = ""
+  })
+  clearSelection()
+  if (!opening) return restoreHighlight()
+  restoreHighlight()
+  const e = S.dayData.entries[idx]
+  panel.innerHTML = trackCard(e, idx)
+  panel.classList.remove("hidden")
+  if (chevron) chevron.style.transform = "rotate(180deg)"
+  const c = legCoords(e)
+  if (c.length) {
+    const b = new maplibregl.LngLatBounds()
+    c.forEach((x) => b.extend(x))
+    map.fitBounds(b, { padding: 60, maxZoom: 15, duration: 800 })
+  }
+  selectTrack(c, modeColor(e.mode))
+}
+function segHover(el) {
+  const [a, b, m] = el.dataset.seg.split(":")
+  const c = (S.dayData?.track || []).filter((p) => p[0] >= Number(a) - 1 && p[0] <= Number(b) + 1).map((p) => [p[2], p[1]])
+  setData("seg-hl", { type: "FeatureCollection", features: c.length > 1 ? [{ type: "Feature", properties: { color: modeColor(m) }, geometry: { type: "LineString", coordinates: c } }] : [] })
+}
+async function setSegmentMode(sel) {
+  const [start, end] = sel.dataset.setmode.split(":").map(Number)
+  try {
+    await api("api/modes", { method: "POST", body: { user: S.userId, start, end, mode: sel.value } })
+    dayCacheC.clear()
+    const open = sel.closest(".timeline-entry")?.dataset.startedAt
+    await refreshTimeline()
+    // Keep the edited journey open.
+    const again = open && $(`#timeline-feed-frame .timeline-entry--journey[data-started-at="${open}"] .journey-leg`)
+    if (again) toggleLeg(again)
+    toast(sel.value === "auto" ? "Back to the detected mode" : `Marked as ${modeName(sel.value).toLowerCase()}`, "success")
+  } catch (err) { toast(err.message, "error") }
+}
+
+async function deleteRange(from, to, label) {
+  if (!confirm(`Delete ${label}? You can undo this from the edit history.`)) return
+  try {
+    const r = await api("api/points/delete", { method: "POST", body: { user: S.userId, from, to } })
+    toast(`Deleted ${r.deleted.toLocaleString()} points`, "success", { label: "Undo", fn: () => undoEdit(r.edit) })
+    afterEdit()
+  } catch (err) { toast(err.message, "error") }
+}
+
+// The visit editor: rename (saves a place), nearby suggestions, review.
+async function openEditor(btn) {
+  const li = btn.closest(".visit-row")
+  const existing = li.querySelector(".visit-row__editor")
+  if (existing) { existing.remove(); btn.setAttribute("aria-expanded", "false"); return }
+  $$("#timeline-feed-frame .visit-row__editor").forEach((x) => { x.closest(".visit-row")?.querySelector(".visit-edit-btn")?.setAttribute("aria-expanded", "false"); x.remove() })
+  btn.setAttribute("aria-expanded", "true")
+  const idx = Number(btn.dataset.edit)
+  const e = S.dayData.entries[idx]
+  const isPlace = e.zone?.startsWith("place:")
+  const isZone = e.zone && !isPlace
+  const status = visitStatus(e)
+  const nextStay = S.dayData.entries.slice(idx + 1).find((x) => x.kind === "stay")
+  li.insertAdjacentHTML("beforeend", `<div class="visit-row__editor">
+    <label class="visit-editor__label" for="visit-editor-name-${idx}">Name</label>
+    <form class="visit-editor__name-form">
+      <input class="input input-xs input-bordered flex-1 min-w-0" id="visit-editor-name-${idx}" name="name" value="${esc(e.place || "")}" placeholder="${esc(visitName(e))}" required>
+      <button class="btn btn-xs btn-primary">Save</button>
+    </form>
+    ${S.cfg.geocoder === "none" ? "" : `<label class="visit-editor__label">Nearby places</label><div class="visit-editor__suggestions" id="suggestions"><span class="muted text-xs">Looking for nearby places…</span></div>`}
+    <p class="visit-editor__hint">${isZone ? "Named by the Home Assistant zone. Saving adds your own name on top." : isPlace ? "A saved place: renaming it renames every visit there." : "Saving names this spot; every visit within 75 m gets the name."}</p>
+    <div class="visit-editor__foot">
+      ${status === "suggested" ? `<button type="button" class="btn btn-xs btn-ghost" data-rev="confirmed">${icon("check", "w-3")} Confirm</button>` : ""}
+      ${nextStay ? `<button type="button" class="btn btn-xs btn-ghost" data-rev="merge-next">${icon("merge", "w-3")} Merge with next</button>` : ""}
+      ${e.review_id ? `<button type="button" class="btn btn-xs btn-ghost" data-rev="undo">${icon("undo-2", "w-3")} Undo review</button>` : ""}
+      <button type="button" class="btn btn-xs btn-ghost" data-note="visit">${icon("sticky-note", "w-3")} ${e.note ? "Edit note" : "Add note"}</button>
+      ${e.zone ? `<button type="button" class="btn btn-xs btn-ghost" data-note="place" title="A note that shows on every visit to this place">${icon("info", "w-3")} ${e.place_note ? "Edit place note" : "Place note"}</button>` : ""}
+      <button type="button" class="btn btn-xs btn-ghost" data-joinplace title="Name this spot, or say it is the same place as another one">${icon("map-pin-plus", "w-3")} ${isPlace ? "Edit place" : "Same as another place…"}</button>
+      ${isPlace ? `<button type="button" class="btn btn-xs btn-ghost text-error" data-delplace="${esc(e.zone)}">Delete place</button>` : ""}
+      <button type="button" class="btn btn-xs btn-ghost text-error" data-rev="declined" title="Remove the visit grouping; your location points stay">Delete</button>
+    </div></div>`)
+  const ed = li.querySelector(".visit-row__editor")
+  ed.addEventListener("click", (ev) => ev.stopPropagation())
+  ed.addEventListener("keydown", (ev) => ev.stopPropagation())
+  const input = ed.querySelector("input")
+  input.focus()
+  ed.querySelector("form").onsubmit = async (ev) => {
+    ev.preventDefault()
+    const name = ev.target.name.value.trim()
+    try {
+      if (isPlace) await api(`api/places/${encodeURIComponent(e.zone)}`, { method: "PATCH", body: { name } })
+      else await api("api/places", { method: "POST", body: { name, lat: e.lat, lon: e.lon, radius: 75 } })
+      await refreshZones()
+      dayCacheC.clear()
+      refreshTimeline()
+      toast(`Saved “${name}”`, "success")
+    } catch (err) { toast("Failed: " + err.message, "error") }
+  }
+  ed.querySelectorAll("[data-rev]").forEach((b) => (b.onclick = async () => {
+    const what = b.dataset.rev
+    if (what === "merge-next") return review("merged", [e, nextStay])
+    if (what === "undo") { await api(`api/visits/review/${e.review_id}`, { method: "DELETE" }); dayCacheC.clear(); return refreshTimeline() }
+    review(what, [e])
+  }))
+  ed.querySelectorAll("[data-note]").forEach((b) => (b.onclick = async () => {
+    const place = b.dataset.note === "place"
+    const text = await noteDialog(place
+      ? { title: `Note about ${visitName(e)}`, sub: "Shows on every visit to this place, whoever it is.", body: e.place_note || "", placeholder: "Gate code, opening hours, what it is…" }
+      : { title: "Note for this visit", sub: `${visitName(e)} · ${hm(e.start)}`, body: e.note || "", placeholder: "Who you met, why you went, how it was…" })
+    if (text === null) return
+    await writeNote(place
+      ? { kind: "place", ref: e.zone, label: visitName(e) }
+      : { kind: "visit", user: S.userId, start: e.start, end: e.end, label: visitName(e) }, text)
+  }))
+  ed.querySelector("[data-joinplace]").onclick = async () => {
+    if (await openPlaceEditor({ lat: e.lat, lon: e.lon, label: e.place || visitName(e), zone: isPlace ? e.zone : null })) {
+      await refreshZones()
+      dayCacheC.clear()
+      refreshTimeline()
+    }
+  }
+  const del = ed.querySelector("[data-delplace]")
+  if (del) del.onclick = async () => {
+    await api(`api/places/${encodeURIComponent(e.zone)}`, { method: "DELETE" })
+    await refreshZones()
+    dayCacheC.clear()
+    refreshTimeline()
+  }
+  if (S.cfg.geocoder === "none") return
+  try {
+    const near = await api("api/geocode/nearby?" + new URLSearchParams({ lat: e.lat, lon: e.lon }))
+    const box = ed.querySelector("#suggestions")
+    if (!box) return
+    box.innerHTML = near.length
+      ? near.slice(0, 8).map((n) => `<button type="button" class="suggestion" data-name="${esc(n.label)}" title="${esc(n.secondary || "")}"><span class="suggestion__radio"></span><span><b>${esc(n.label)}</b>${n.secondary ? `<small>${esc(n.secondary)}</small>` : ""}</span></button>`).join("")
+      : `<span class="muted text-xs">No suggestions nearby. Type a name above.</span>`
+    box.onclick = (ev) => {
+      const b = ev.target.closest(".suggestion")
+      if (!b) return
+      $$(".suggestion", box).forEach((x) => x.classList.toggle("on", x === b))
+      input.value = b.dataset.name
+      input.focus()
+    }
+  } catch {
+    const box = ed.querySelector("#suggestions")
+    if (box) box.innerHTML = `<span class="muted text-xs">The geocoder did not answer.</span>`
+  }
+}
+
+// Notes (visit, day, place): save, then redraw the timeline so they show.
+async function writeNote(payload, text) {
+  try {
+    await api("api/notes", { method: "PUT", body: { ...payload, body: text } })
+    dayCacheC.clear()
+    await refreshTimeline()
+    toast(text ? "Note saved" : "Note removed", "success")
+  } catch (err) { toast(err.message, "error") }
+}
+async function editDayNote() {
+  const day = S.day
+  if (!day || !S.userId) return
+  const d = dayCacheC.get(dayKey(day)) || S.dayData
+  const text = await noteDialog({ title: "Note for this day", sub: fmt.dayLong.format(utcDate(day)), body: d?.day_note || "", placeholder: "How the day went…" })
+  if (text !== null) await writeNote({ kind: "day", user: S.userId, ref: day, label: day }, text)
+}
+
+// "Add a place" from the day header or Tools: click the map to drop one.
+let placing = false
+function startCreatePlace() {
+  placing = true
+  map.getCanvas().style.cursor = "crosshair"
+  toast("Click the map where the place is", "info")
+}
+async function createPlaceAt(lngLat) {
+  placing = false
+  map.getCanvas().style.cursor = ""
+  const name = prompt("Name this place")
+  if (!name?.trim()) return
+  try {
+    await api("api/places", { method: "POST", body: { name: name.trim(), lat: lngLat.lat, lon: lngLat.lng, radius: 75 } })
+    await refreshZones()
+    dayCacheC.clear()
+    refreshTimeline()
+    toast(`Saved “${name.trim()}”`, "success")
+  } catch (err) { toast(err.message, "error") }
+}
+
+async function refreshZones() {
+  S.zones = await api("api/zones").catch(() => [])
+  drawPlaces()
+}
+
+// ---------------------------------------------------------------- point editing
+// Dawarich's "Edit points": drag a point to move it, click it to delete,
+// Shift-drag a box to select several. Edits go to a history with undo.
+class EditHistoryControl {
+  onAdd() {
+    this.el = document.createElement("div")
+    this.el.className = "maplibregl-ctrl map-edit-history"
+    this.el.setAttribute("role", "region")
+    this.el.setAttribute("aria-label", "Edit history")
+    this.refresh()
+    return this.el
+  }
+  onRemove() { this.el.remove() }
+  async refresh(busy = false) {
+    if (!this.el) return
+    const edits = await api("api/edits").catch(() => [])
+    this.el.setAttribute("aria-busy", String(busy))
+    const btn = (action, label, enabled, ic) => `<button type="button" class="map-edit-history__icon" data-hist="${action}" title="${label}" aria-label="${label}" ${enabled ? "" : "disabled"}>${icon(ic, "w-4")}</button>`
+    this.el.innerHTML = `<div class="map-edit-history__header">
+        <h2 class="map-edit-history__title">Edit history</h2>
+        <span class="map-edit-history__capacity" title="Edits kept for undo">${edits.length}/200</span>
+        <div class="map-edit-history__actions">${btn("undo", "Undo", edits.length, "undo-2")}<span class="map-edit-history__divider"></span>${btn("close", "Stop editing", true, "x")}</div>
+      </div>
+      <ol class="map-edit-history__list">${edits.slice(0, 12).map((e, i) => `<li class="map-edit-history__entry" ${i === 0 ? 'data-state="current"' : ""}>
+        <button type="button" class="map-edit-history__step" data-undo="${e.id}" title="Undo this and the changes after it">
+          <span class="map-edit-history__distance">${esc(e.summary)}</span>
+          <span class="map-edit-history__point">${e.count} ${e.count === 1 ? "point" : "points"}</span>
+          <span class="map-edit-history__time">${fmt.hm.format(new Date(e.created * 1000))}</span>
+        </button></li>`).join("") || `<li class="map-edit-history__entry"><span class="map-edit-history__step muted">No edits yet. Drag a point to move it.</span></li>`}</ol>`
+    this.el.onclick = async (ev) => {
+      const h = ev.target.closest("[data-hist]")?.dataset.hist
+      if (h === "close") return setEditing(false)
+      if (h === "undo" && edits[0]) return undoEdit(edits[0].id)
+      const u = ev.target.closest("[data-undo]")
+      if (u) {
+        // Undo back to this entry: newest first.
+        for (const e of edits) { await api(`api/edits/${e.id}/undo`, { method: "POST" }); if (String(e.id) === u.dataset.undo) break }
+        toast("Undone", "success")
+        afterEdit()
+      }
+    }
+  }
+}
+let historyCtl = null
+
+function setEditing(on) {
+  S.editing = on
+  S.selectedPoints.clear()
+  $("#lo-edit") && ($("#lo-edit").checked = on)
+  $("#map-wrap").classList.toggle("is-editing", on)
+  if (on) {
+    map.boxZoom.disable()
+    historyCtl = new EditHistoryControl()
+    map.addControl(historyCtl, "top-right")
+    toast("Editing points: drag to move, click to delete, Shift-drag to select", "info")
+  } else {
+    map.boxZoom.enable()
+    if (historyCtl) map.removeControl(historyCtl)
+    historyCtl = null
+    $("#edit-bar").hidden = true
+  }
+  applyLayerVisibility()
+  loadPeriod(false)
+}
+
+function updateSelection() {
+  const ids = [...S.selectedPoints]
+  if (map.getLayer("points-selected")) map.setFilter("points-selected", ["in", ["get", "id"], ["literal", ids]])
+  $("#edit-bar").hidden = !ids.length
+  $("#edit-count").textContent = `${ids.length} ${ids.length === 1 ? "point" : "points"} selected`
+}
+
+async function deletePoints(ids) {
+  try {
+    const r = await api("api/points/delete", { method: "POST", body: { ids } })
+    S.selectedPoints.clear()
+    updateSelection()
+    toast(`Deleted ${r.deleted.toLocaleString()} ${r.deleted === 1 ? "point" : "points"}`, "success", { label: "Undo", fn: () => undoEdit(r.edit) })
+    afterEdit()
+  } catch (err) { toast(err.message, "error") }
+}
+
+async function pointPopup(f) {
+  const id = f.properties.id
+  const p = id ? await api(`api/points/${id}`).catch(() => null) : null
+  const row = (l, v) => (v === undefined || v === null || v === "" ? "" : `<div class="popup-row"><span class="label">${l}</span><span class="value">${esc(v)}</span></div>`)
+  const pop = new maplibregl.Popup({ offset: 8 }).setLngLat(f.geometry.coordinates).setHTML(`
+    <div class="popup-header">${fmt.full.format(new Date(f.properties.ts * 1000))}</div>
+    ${row("Latitude", f.geometry.coordinates[1].toFixed(6))}${row("Longitude", f.geometry.coordinates[0].toFixed(6))}
+    ${p ? row("Accuracy", p.acc != null ? len(p.acc) : null) + row("Altitude", p.alt != null ? altitude(p.alt) : null) + row("Speed", p.speed != null ? speed(p.speed * 3.6) : null) + row("Battery", p.batt != null ? Math.round(p.batt) + "%" : null) + row("Activity", p.activity) + row("Source", p.source) : ""}
+    ${S.editing && id ? `<div class="popup-actions"><button type="button" class="btn btn-xs btn-ghost btn-error" id="pop-del">${icon("trash-2", "w-3")} Delete point</button></div>` : ""}`).addTo(map)
+  pop.getElement().querySelector("#pop-del")?.addEventListener("click", () => { pop.remove(); deletePoints([id]) })
+  // What time it was there, when the point is in another time zone.
+  if (S.prefs.localTime !== false) {
+    const [lon, lat] = f.geometry.coordinates
+    api("api/tz?" + new URLSearchParams({ lat, lon })).then((z) => {
+      const chip = localChip(f.properties.ts, z.tz)
+      if (chip) pop.getElement()?.querySelector(".popup-header")?.insertAdjacentHTML("afterend", `<div class="popup-sub">${chip}</div>`)
+    }).catch(() => {})
+  }
+}
+
+function bindEditing() {
+  let drag = null, box = null
+  const canvas = map.getCanvasContainer()
+  map.on("mousedown", "points", (e) => {
+    if (!S.editing || e.originalEvent.shiftKey) return
+    e.preventDefault()
+    const f = e.features[0]
+    drag = { id: f.properties.id, f, moved: false }
+    canvas.style.cursor = "grabbing"
+    map.dragPan.disable()
+  })
+  map.on("mousemove", (e) => {
+    if (drag) {
+      drag.moved = true
+      drag.lngLat = e.lngLat
+      setData("drag-point", { type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [e.lngLat.lng, e.lngLat.lat] } }] })
+    } else if (box) {
+      const r = canvas.getBoundingClientRect()
+      const x = e.originalEvent.clientX - r.left, y = e.originalEvent.clientY - r.top
+      Object.assign($("#select-box").style, { left: Math.min(x, box.x) + "px", top: Math.min(y, box.y) + "px", width: Math.abs(x - box.x) + "px", height: Math.abs(y - box.y) + "px" })
+      box.end = [x, y]
+    }
+  })
+  map.on("mousedown", (e) => {
+    if (!S.editing || !e.originalEvent.shiftKey) return
+    e.preventDefault()
+    const r = canvas.getBoundingClientRect()
+    box = { x: e.originalEvent.clientX - r.left, y: e.originalEvent.clientY - r.top }
+    $("#select-box").hidden = false
+    Object.assign($("#select-box").style, { left: box.x + "px", top: box.y + "px", width: 0, height: 0 })
+    map.dragPan.disable()
+  })
+  map.on("mouseup", async () => {
+    map.dragPan.enable()
+    canvas.style.cursor = ""
+    if (box) {
+      $("#select-box").hidden = true
+      if (box.end) {
+        const feats = map.queryRenderedFeatures([[Math.min(box.x, box.end[0]), Math.min(box.y, box.end[1])], [Math.max(box.x, box.end[0]), Math.max(box.y, box.end[1])]], { layers: ["points"] })
+        feats.forEach((f) => f.properties.id && S.selectedPoints.add(f.properties.id))
+        updateSelection()
+      }
+      box = null
+      return
+    }
+    if (!drag) return
+    const d = drag
+    drag = null
+    setData("drag-point", EMPTY)
+    if (!d.moved) return pointPopup(d.f)
+    try {
+      const r = await api(`api/points/${d.id}`, { method: "PATCH", body: { lat: d.lngLat.lat, lon: d.lngLat.lng } })
+      toast("Point moved", "success", { label: "Undo", fn: () => undoEdit(r.edit) })
+      afterEdit()
+    } catch (err) { toast(err.message, "error") }
+  })
+  map.on("mouseenter", "points", () => { if (S.editing) canvas.style.cursor = "move" })
+  $("#edit-delete").onclick = () => deletePoints([...S.selectedPoints])
+  $("#edit-clear").onclick = () => { S.selectedPoints.clear(); updateSelection() }
+}
+
+// ---------------------------------------------------------------- layers tab
+const LAYER_TILES = [
+  ["points", "dots-scattered", "Points", "Show individual location points", "points"],
+  ["routes", "route", "Routes", "Show your routes between points", "tracks"],
+  ["visits", "map-pin-check", "Visits", "Show the day's visits when the timeline is open", "visits"],
+  ["places", "map-pin", "Places", "Show your named places and Home Assistant zones", "places"],
+  ["heatmap", "flame", "Heatmap", "Show density heatmap", "heatmap"],
+]
+function renderLayers() {
+  renderMapOptions()
+  $("#layer-tiles").innerHTML = LAYER_TILES.map(([k, ic, label, desc, prev]) => `
+    <label class="layer-tile" data-preview="${prev}" data-title="${esc(label)}" data-desc="${esc(desc)}">
+      <input type="checkbox" class="layer-tile__input" data-layer="${k}" ${S.layers[k] ? "checked" : ""} aria-label="${esc(label)}">
+      ${icon(ic, "layer-tile__icon")}<span class="layer-tile__label">${label}</span>
+    </label>`).join("")
+  $("#layer-options").innerHTML = `
+    <div><span class="layer-options__label">Points</span>
+      <label class="toggle-row"><input type="checkbox" class="toggle toggle-sm toggle-primary" id="lo-edit" ${S.editing ? "checked" : ""}><span>Edit points</span></label>
+      <p class="text-sm muted">Drag a point to correct it, click one to delete it, or hold Shift and drag a box to select several. Every change can be undone.</p></div>
+    <div><span class="layer-options__label">Routes</span>
+      <label class="toggle-row"><input type="checkbox" class="toggle toggle-sm" id="lo-speed" ${S.settings.speedColors ? "checked" : ""}><span>Speed-colored routes</span></label>
+      <div class="speed-legend" id="speed-legend">${speedLegend()}</div>
+      <details class="speed-editor" id="speed-editor">
+        <summary>${icon("palette", "w-4")} Edit speed color gradient</summary>
+        <div id="speed-rows">${speedRows()}</div>
+        <div class="speed-editor__actions"><button type="button" class="btn btn-ghost btn-xs" id="speed-add">${icon("plus", "w-3")} Add stop</button><button type="button" class="btn btn-ghost btn-xs" id="speed-reset">Reset to default</button></div>
+        <p class="text-xs muted">From each speed up, routes take that color. Speeds are in ${speedUnit()}.</p>
+      </details></div>
+    <div><span class="layer-options__label">Places</span>
+      ${groupToggles()}
+      <p class="text-sm muted">${S.zones.filter((z) => z.id.startsWith("place:")).length} named places, ${S.zones.filter((z) => !z.id.startsWith("place:")).length} Home Assistant zones. <a href="#data/places" class="link">Manage places</a></p></div>`
+}
+
+// Each group of places (Home, Work…) in its own color, with a switch to hide or show it on the map.
+function groupToggles() {
+  const groups = [...new Map(S.zones.filter((z) => z.group).map((z) => [z.group.toLowerCase(), z.group])).entries()]
+  if (!groups.length) return ""
+  const off = S.settings.groupsOff || []
+  return `<div class="group-toggles">${groups.map(([k, g]) => `<label class="toggle-row"><input type="checkbox" class="toggle toggle-sm" data-gtoggle="${esc(k)}" ${off.includes(k) ? "" : "checked"}><span class="group-dot" style="background:${groupColor(g)}"></span><span class="label-text">${esc(g)}</span></label>`).join("")}</div>`
+}
+
+const speedLegend = () => `${speedStops().map(([v, c]) => `<span><i style="background:${esc(c)}"></i>${v}+</span>`).join("")}<span class="muted">${speedUnit()}</span>`
+const speedRows = () => speedStops().map(([v, c], i) => `<div class="speed-row" data-i="${i}">
+  <label class="speed-row__speed"><span class="sr-only">Speed (${speedUnit()})</span><input type="number" class="input input-sm" data-speed min="0" max="1000" step="1" value="${v}" aria-label="Speed in ${speedUnit()}, stop ${i + 1}"><small class="muted">${speedUnit()}</small></label>
+  <input type="color" class="color-input" data-color value="${esc(c)}" aria-label="Color, stop ${i + 1}">
+  <button type="button" class="btn btn-ghost btn-xs" data-remove title="Remove this stop" aria-label="Remove stop ${i + 1}" ${speedStops().length <= 2 ? "disabled" : ""}>${icon("x", "w-3")}</button></div>`).join("")
+function saveSpeedStops(stops) {
+  saveSettings({ [speedKey()]: stops })
+  $("#speed-legend").innerHTML = speedLegend()
+  if (S.settings.speedColors) drawPeriod(false)
+}
+// Rebuilding the rows keeps them sorted after an edit; typing doesn't, so it is done on change.
+function readSpeedRows() {
+  return $$("#speed-rows .speed-row").map((r) => [Math.max(0, Number($("[data-speed]", r).value) || 0), $("[data-color]", r).value]).sort((a, b) => a[0] - b[0])
+}
+
+// Hover card with a short loop of the layer, as in Dawarich.
+let previewCard
+function showPreview(tile) {
+  previewCard ??= Object.assign(document.createElement("div"), { className: "layer-preview-card" })
+  previewCard.innerHTML = `<img src="previews/${tile.dataset.preview}.gif" alt="" width="368" height="200"><p class="layer-preview-card__title">${tile.dataset.title}</p><p class="layer-preview-card__text">${tile.dataset.desc}</p>`
+  document.body.appendChild(previewCard)
+  const r = tile.getBoundingClientRect()
+  const panel = $("#panel").getBoundingClientRect()
+  previewCard.style.left = `${Math.min(panel.right + 12, innerWidth - 380)}px`
+  previewCard.style.top = `${Math.min(Math.max(8, r.top - 40), innerHeight - 300)}px`
+}
+const hidePreview = () => previewCard?.remove()
+
+// ---------------------------------------------------------------- how the map looks (under the layers)
+// The look of the map lives with the layers it applies to. Each group folds away; the style and the routes start open.
+const lgroup = (iconName, title, inner, open = false) => `<details class="layer-group"${open ? " open" : ""}><summary>${icon(iconName, "w-4")}<span>${title}</span>${icon("chevron-down", "layer-group__chevron")}</summary><div class="layer-group__body">${inner}</div></details>`
+function renderMapOptions() {
+  const st = S.settings
+  $("#layer-map").innerHTML =
+  lgroup("palette", "Map style", `
+    <label class="form-row"><span class="label-text">Style</span>
+      <select class="select select-sm" id="s-style">${[...STYLES, "custom"].map((n) => `<option value="${n}" ${n === S.style ? "selected" : ""}>${n[0].toUpperCase() + n.slice(1)}</option>`).join("")}</select></label>
+    <div class="theme-block">
+      <span class="label-text text-sm">Color themes</span>
+      <div class="theme-swatches" id="theme-swatches">${THEME_KEYS.map((k) => `<button type="button" class="theme-swatch${st.customTheme?.base === k ? " on" : ""}" data-theme="${k}" title="${k.replace(/_/g, " ")}" aria-label="${k.replace(/_/g, " ")} theme" aria-pressed="${st.customTheme?.base === k}"></button>`).join("")}</div>
+      <p class="hint" id="theme-label">${st.customTheme?.base ? `Based on: ${st.customTheme.base.replace(/_/g, " ")}` : "Pick a theme to switch to the Custom style."}</p>
+      <details class="theme-custom" id="theme-custom" ${S.style === "custom" ? "open" : ""} ${S.style === "custom" ? "" : "hidden"}>
+        <summary>Customize colors</summary>
+        <div class="theme-tokens">${THEME_TOKENS.map(([k, l]) => `<label class="theme-token"><input type="color" data-token="${k}" value="${st.customTheme?.tokens?.[k] || "#808080"}"><span>${l}</span><small class="muted">${(st.customTheme?.tokens?.[k] || "").toUpperCase()}</small></label>`).join("")}</div>
+      </details>
+    </div>
+    <label class="toggle-row"><input type="checkbox" class="toggle" id="s-globe" ${st.globe ? "checked" : ""}><span class="label-text">Globe view</span></label>
+    <p class="hint">Render the map as a 3D globe when zoomed out. A custom basemap URL is in <a href="#settings/general" class="link">Settings</a>.</p>`, true) +
+  lgroup("route", "Route appearance", `
+    <div class="form-row"><span class="label-text">Routes</span><input type="color" id="s-color" value="${st.color}" class="color-input"></div>
+    <label class="form-row"><span class="label-text">Line width</span><input type="range" class="range" id="s-width" min="1" max="8" step="0.5" value="${st.width}"></label>
+    <label class="form-row"><span class="label-text">Line opacity</span><input type="range" class="range" id="s-opacity" min="0.2" max="1" step="0.05" value="${st.opacity}"></label>
+    <p class="hint">Track gaps, visit detection and GPS noise: <a href="#settings/processing" class="link">Settings → Data processing</a>.</p>
+    <button type="button" class="btn btn-ghost btn-xs" id="s-reset">Reset to defaults</button>`) +
+  lgroup("layers", "Base map layers", `
+    <p class="hint">Toggle base map elements. Changes apply immediately.</p>
+    ${BASEMAP_LABELS.map(([k, label, desc]) => `<label class="toggle-row toggle-row--split"><span><span class="label-text">${label}</span><small>${desc}</small></span><input type="checkbox" class="toggle toggle-sm" data-basemap="${k}" ${st.basemap[k] !== false ? "checked" : ""}></label>`).join("")}`) +
+  lgroup("map-pin", "Points of interest", `
+    <p class="hint">Choose which point-of-interest categories appear on the map. Needs the Points of interest base map layer above.</p>
+    ${Object.entries(POI_GROUPS).map(([k, g]) => `<label class="toggle-row"><input type="checkbox" class="toggle toggle-sm" data-poi="${k}" ${(st.poiOff || []).includes(k) ? "" : "checked"}><span class="label-text">${esc(g.label)}</span></label>`).join("")}`) +
+  lgroup("radio", "Live mode", `
+    <label class="toggle-row"><input type="checkbox" class="toggle toggle-sm" id="s-live" ${st.live !== false ? "checked" : ""}><span><span class="label-text">Live mode</span><small>Show new points in real time.</small></span></label>`) +
+  `<div class="layer-map__reset"><button type="button" class="btn btn-ghost btn-sm" id="s-reset-all">${icon("rotate-ccw", "w-4")} Reset the map's look to defaults</button></div>`
+  fillThemeSwatches()
+}
+
+// Color themes, as Dawarich's poster themes: swatches painted from each theme's own colors.
+const THEME_KEYS = ["autumn", "blueprint", "contrast_zones", "copper_patina", "emerald", "forest", "gradient_roads", "japanese_ink", "midnight_blue", "monochrome_blue", "neon_cyberpunk", "noir", "ocean", "pastel_dream", "sunset", "terracotta", "warm_beige"]
+const THEME_TOKENS = [["bg", "Background"], ["water", "Water"], ["parks", "Parks"], ["buildings", "Buildings"], ["railway", "Railways"], ["boundaries", "Boundaries"], ["road_motorway", "Motorway roads"], ["road_primary", "Primary roads"], ["road_residential", "Residential roads"], ["road_default", "Other roads"]]
+async function applyTheme(key) {
+  const raw = await loadThemeTokens(key)
+  const derived = extendTokens(raw)
+  const tokens = {}
+  for (const [k] of THEME_TOKENS) { const v = raw[k] ?? derived[k]; if (v) tokens[k] = v }
+  saveSettings({ customTheme: { base: key, tokens } })
+  $$("[data-token]").forEach((i) => { if (tokens[i.dataset.token]) { i.value = tokens[i.dataset.token]; i.nextElementSibling.nextElementSibling.textContent = i.value.toUpperCase() } })
+  $$(".theme-swatch").forEach((b) => { b.classList.toggle("on", b.dataset.theme === key); b.setAttribute("aria-pressed", b.dataset.theme === key) })
+  const l = $("#theme-label")
+  if (l) l.textContent = `Based on: ${(raw.name || key).trim()}`
+}
+async function fillThemeSwatches() {
+  await Promise.all($$(".theme-swatch").map(async (b) => {
+    try {
+      const t = await loadThemeTokens(b.dataset.theme)
+      b.style.background = `linear-gradient(135deg, ${t.bg} 0 38%, ${t.water} 38% 52%, ${t.parks} 52% 64%, ${t.road_primary || t.road_default} 64% 82%, ${t.road_residential || t.road_default} 82% 100%)`
+      b.title = t.name || b.title
+    } catch {}
+  }))
+}
+
+function saveSettings(patch) {
+  S.settings = { ...S.settings, ...patch }
+  store.set("settings", S.settings)
+}
+
+// ---------------------------------------------------------------- search tab
+let searchTimer, searchMarker
+async function runSearch(q) {
+  const box = $("#search-results")
+  if (q.length < 2) { box.innerHTML = ""; return }
+  box.innerHTML = `<li class="muted text-sm">Searching…</li>`
+  const c = map.getCenter()
+  const u = currentUser()
+  const asked = q
+  try {
+    // Where you have been comes first, with what the place page knows about it; the rest of the world follows.
+    const [visited, found] = await Promise.all([
+      u ? api("api/places/search?" + new URLSearchParams({ user: u.id, q })).catch(() => []) : [],
+      api("api/geocode/search?" + new URLSearchParams({ q, lat: c.lat.toFixed(4), lon: c.lng.toFixed(4) })).then((r) => ({ list: r })).catch((e) => ({ error: e })),
+    ])
+    if ($("#place-search").value.trim() !== asked) return // typed on while this was out
+    if (found.error && !visited.length) throw found.error
+    const seen = new Set()
+    const visitedNames = new Set(visited.filter((v) => v.kind === "p").map((v) => v.name.toLowerCase()))
+    const others = (found.list || [])
+      .filter((r) => !((r.kind === "place" || r.kind === "zone") && visitedNames.has(r.label.toLowerCase())))
+      .filter((r) => { const k = r.label + "|" + (r.secondary || ""); return !seen.has(k) && seen.add(k) })
+    const ICON = { p: "map-pin-check", g: "tag", t: "building-2", c: "earth" }
+    const NOUN = { g: "group", t: "city", c: "country" }
+    const ZOOM = { p: 16, g: 13, t: 11, c: 5 }
+    const visitedRow = (v, i) => {
+      const bits = [`${v.visits} ${v.visits === 1 ? "visit" : "visits"}`, durShort(v.duration_s), `last ${fmt.short.format(new Date(v.last * 1000))}`]
+      if (v.kind === "p" && v.sub) bits.push(esc(v.sub))
+      if (v.kind === "t" && v.sub) bits.push(esc(v.sub))
+      return `<li class="search-hit"><button type="button" class="search-result search-result--visited" data-v="${i}">
+        ${icon(v.source === "address" ? "map-pin" : ICON[v.kind], "w-4")}
+        <span><b>${esc(v.name)}</b><small>${bits.join(" · ")}</small></span>${NOUN[v.kind] ? `<span class="badge">${NOUN[v.kind]}</span>` : ""}</button>
+        <a class="search-hit__stats btn btn-xs btn-outline" href="${placeHref(v.kind, v.name)}" title="Everything about ${esc(v.name)}">${icon("chart-column", "w-3 h-3")} Stats</a></li>`
+    }
+    const otherRow = (r, i) => `<li class="search-hit"><button type="button" class="search-result" data-i="${i}">
+      ${icon(r.kind === "place" ? "map-pin-check" : r.kind === "zone" ? "house" : "map-pin", "w-4")}
+      <span><b>${esc(r.label)}</b>${r.secondary ? `<small>${esc(r.secondary)}</small>` : ""}</span>
+      <span class="badge">${esc(r.kind === "zone" ? "HA zone" : r.kind === "place" ? "your place" : kindLabel(r.kind))}</span></button></li>`
+    box.innerHTML = visited.length || others.length
+      ? (visited.length ? `<li class="search-section">Places you've been</li>${visited.map(visitedRow).join("")}` : "")
+        + (others.length ? `${visited.length ? `<li class="search-section">Elsewhere</li>` : ""}${others.map(otherRow).join("")}` : "")
+      : `<li class="muted text-sm">Nothing found.</li>`
+    box.onclick = (e) => {
+      if (e.target.closest(".search-hit__stats")) return // the link goes to the place page
+      const b = e.target.closest(".search-result")
+      if (!b) return
+      const v = b.dataset.v !== undefined ? visited[Number(b.dataset.v)] : null
+      const r = v ? { label: v.name, lat: v.lat, lon: v.lon } : others[Number(b.dataset.i)]
+      setData("search-hit", { type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [r.lon, r.lat] } }] })
+      searchMarker?.remove()
+      const link = v ? `<div class="popup-actions"><a class="btn btn-xs btn-outline" href="${placeHref(v.kind, v.name)}">${icon("chart-column", "w-3 h-3")} Place stats</a></div>` : ""
+      const sub = v ? `${v.visits} ${v.visits === 1 ? "visit" : "visits"} · ${durShort(v.duration_s)}` : r.secondary || ""
+      searchMarker = new maplibregl.Popup({ offset: 12 }).setLngLat([r.lon, r.lat]).setHTML(`<div class="popup-header">${esc(r.label)}</div>${sub ? `<div class="popup-sub">${esc(sub)}</div>` : ""}${link}`).addTo(map)
+      map.flyTo({ center: [r.lon, r.lat], zoom: v ? ZOOM[v.kind] : 15, duration: 800 })
+    }
+  } catch (err) {
+    box.innerHTML = `<li class="muted text-sm">Search failed: ${esc(err.message)}</li>`
+  }
+}
+// The place page for a kind of place the search found: p, g, t or c, over all time.
+const placeHref = (kind, name) => `#place/${kind}/${encodeURIComponent(name)}/all`
+
+// "railway/station" -> "station", "highway/primary" -> "street".
+function kindLabel(kind = "") {
+  const [k, v = ""] = kind.split("/")
+  if (k === "highway") return "street"
+  if (k === "place") return v || "place"
+  if (k === "building" || v === "yes") return k
+  return (v || k).replace(/_/g, " ")
+}
+
+// ---------------------------------------------------------------- replay
+const replay = createReplay({
+  getMap: () => map,
+  setData,
+  getDay: (d) => fetchDay(d),
+  describe: (e) => (e.kind === "stay" ? [visitName(e), durShort(e.end - e.start), visitKind(e) !== "unknown" ? `#place/p/${encodeURIComponent(visitName(e))}/all` : ""] : [mode(e.mode).label, dist(e.distance_m || 0)]),
+  onEntry: onReplayEntry,
+})
+function toggleReplayDock(force) {
+  const dock = $("#replay-dock")
+  const open = force ?? !dock.classList.contains("open")
+  store.set("replay", open)
+  dock.classList.toggle("open", open)
+  $("#replay-panel").classList.toggle("hidden", !open)
+  $("#btn-replay").classList.toggle("map-button-cluster__btn--active", open)
+  $("#range-stats").setAttribute("aria-expanded", open)
+  if (open) replay.setup()
+  else replay.close()
+}
+
+// ---------------------------------------------------------------- people
+async function loadUsers() {
+  S.users = await api("api/users").catch(() => [])
+  if (!S.users.some((u) => u.id === S.userId)) {
+    // Default to whoever is looking (HA ingress tells us), else the first person.
+    S.userId = S.me?.user_id || S.users[0]?.id || null
+  }
+  renderUserMenu()
+}
+function renderUserMenu() {
+  const u = currentUser()
+  $("#user-menu summary").innerHTML = `${avatar(u)}<span class="user-button__name">${esc(u?.name || "No people yet")}</span>${icon("chevron-down", "w-4")}`
+  $("#user-list").innerHTML = `<p class="menu-title">Whose history</p>` +
+    S.users.map((x) => `<button type="button" class="user-item${x.id === S.userId ? " on" : ""}" data-user="${x.id}">
+      ${avatar(x)}<span><b>${esc(x.name)}${x.id === S.me?.user_id ? ' <span class="badge badge-sm">you</span>' : ""}</b>
+      <small>${x.last ? `Last seen ${fmt.short.format(new Date(x.last * 1000))}` : "No data yet"}</small></span></button>`).join("") +
+    `<a class="user-item user-item--link" href="#data/people">${icon("users", "w-4")}<span>${S.me?.is_admin ? "Manage people" : "People"}</span></a>` +
+    // On a phone the top bar has no room for these, so they live here.
+    `<div class="user-menu__extra"><button type="button" class="user-item user-item--link" data-theme-toggle>${icon(THEME_ICON[themeMode()], "w-4")}<span>${THEME_LABEL[themeMode()]}</span></button></div>`
+}
+function switchUser(id) {
+  S.userId = id
+  store.set("user", id)
+  renderUserMenu()
+  forgetCalendar()
+  S.live = null
+  drawLive()
+  refreshLive().catch(() => {})
+  $("#user-menu").open = false
+  if (!$("#page-data").hidden) return renderData()
+  if (!$("#page-trips").hidden) return renderTrips()
+  if (!$("#page-stats").hidden) return renderStats(location.hash.split("/")[1])
+  if (!$("#page-place").hidden) return route()
+  if (S.panel === "timeline") refreshTimeline()
+  else loadPeriod()
+}
+
+function setHAStatus() {
+  paintHAIcon()
+}
+
+// ---------------------------------------------------------------- routing
+let booted = false
+function route() {
+  const [page, arg, arg2, arg3] = location.hash.replace(/^#/, "").split("/")
+  if (page === "data" && arg === "ha") return location.replace("#settings/home-assistant") // moved into Settings
+  const current = ["data", "trips", "stats", "place", "settings"].includes(page) ? page : "map"
+  for (const name of ["map", "data", "trips", "stats", "place", "settings"]) $(`#page-${name}`).hidden = name !== current
+  $$(".nav-link").forEach((a) => a.classList.toggle("active", a.dataset.nav === (current === "place" ? "stats" : current)))
+  $("#data-menu").open = false
+  if (current !== "trips") leaveViews()
+  if (current === "data") renderData(arg || "imports")
+  else if (current === "trips") renderTrips(arg)
+  else if (current === "stats") renderStats(arg)
+  else if (current === "place") renderPlace(arg, arg2, arg3)
+  else if (current === "settings") renderSettingsPage(arg)
+  else {
+    map?.resize()
+    // #map/day/2026-11-30 opens that day on the timeline.
+    if (booted && arg === "day" && /^\d{4}-\d{2}-\d{2}$/.test(arg2 || "")) selectDay(arg2, true)
+  }
+}
+
+// ---------------------------------------------------------------- wiring
+function fillIcons() {
+  const set = (sel, name, cls = "") => $$(sel).forEach((el) => (el.innerHTML = icon(name, cls)))
+  set("#period-prev", "chevron-left", "w-4 h-4"); set("#period-next", "chevron-right", "w-4 h-4"); $("#period-now").innerHTML = `${icon("locate-fixed", "w-4 h-4")}<span>Now</span>`
+  set("#period-cal-icon", "calendar", "w-4 h-4 shrink-0"); set("#period-chevron", "chevron-down", "w-4 h-4 shrink-0")
+  set("#panel-close", "x")
+  set("#search-icon", "search", "h-4 w-4")
+  set("#btn-tools", "wrench")
+  $$("[data-icon]").forEach((el) => (el.outerHTML = icon(el.dataset.icon)))
+  set('[data-tab="timeline"].map-button-cluster__btn', "calendar-clock")
+  set('[data-tab="layers"].map-button-cluster__btn', "layers")
+  set('[data-tab="search"].map-button-cluster__btn', "search")
+  set("#btn-replay", "play", "w-5 h-5")
+  set("#replay-tab-icon", "play", "replay-tab__icon"); set("#replay-tab-chevron", "chevron-up", "replay-tab__chevron")
+  set("#replay-follow-icon", "locate-fixed", "replay-follow-icon")
+  $("#data-menu .caret").innerHTML = icon("chevron-down", "w-3")
+  $("#help-icon").innerHTML = icon("circle-help")
+  $("#settings-link").innerHTML = icon("settings", "w-5")
+  themeIcon()
+}
+// The theme changed (you picked one, or Home Assistant did): the icon and, if wanted, the map follow.
+function onThemeChange(theme) {
+  themeIcon()
+  const want = theme === DARK ? "dark" : "light"
+  if (S.prefs.mapTheme !== false && (S.style === "light" || S.style === "dark") && S.style !== want) {
+    if (map) reloadStyle(want)
+    else S.style = want
+  }
+}
+// The navbar button cycles Match Home Assistant, Light, Dark. The split sun/moon means "follows Home Assistant".
+const THEME_ICON = { auto: "sun-moon", light: "sun", dark: "moon" }
+const THEME_LABEL = { auto: "Match Home Assistant", light: "Light", dark: "Dark" }
+const NEXT_THEME = { auto: "light", light: "dark", dark: "auto" }
+const themeIcon = () => {
+  const m = themeMode()
+  const btn = $("#theme-toggle")
+  btn.innerHTML = icon(THEME_ICON[m])
+  btn.title = btn.ariaLabel = `Theme: ${THEME_LABEL[m]}. Click for ${THEME_LABEL[NEXT_THEME[m]]}.`
+}
+
+function bind() {
+  document.addEventListener("theme:resync", () => onThemeChange(document.documentElement.dataset.theme))
+  $("#theme-toggle").onclick = () => setThemeMode(NEXT_THEME[themeMode()])
+  document.addEventListener("theme:mode", () => { themeIcon(); renderUserMenu() })
+  window.addEventListener("hashchange", route)
+  // Only one menu open at a time, closed by clicking elsewhere.
+  document.addEventListener("click", (e) => $$("details.dropdown[open]").forEach((d) => { if (!d.contains(e.target)) d.open = false }))
+  $("#user-list").onclick = (e) => {
+    const b = e.target.closest("[data-user]")
+    if (e.target.closest("[data-theme-toggle]")) { $("#theme-toggle").click(); $("#user-menu").open = false; renderUserMenu() }
+    else if (b) switchUser(Number(b.dataset.user))
+    else if (e.target.closest("a")) $("#user-menu").open = false
+  }
+  bindPeriod()
+  // cluster + panel
+  $$(".map-button-cluster__btn[data-tab]").forEach((b) => (b.onclick = () => openPanel(b.dataset.tab)))
+  $("#panel-close").onclick = closePanel
+  $("#panel-size").onclick = cycleTl
+  bindSheetDrag()
+  bindSeekScroll()
+  bindReplayLift()
+  for (const [id, name] of [["#replay-step-prev", "chevron-left"], ["#replay-step-next", "chevron-right"]]) $(id).innerHTML = icon(name, "w-4 h-4")
+  phoneQuery.addEventListener("change", () => { if (S.panel === "timeline") applyTlLayout() })
+  $("#btn-locate").onclick = () => fitToPoints(S.dayData && S.panel === "timeline" ? S.dayData.track : S.points)
+  $("#btn-import").onclick = () => { location.hash = "#data/imports" }
+  $("#btn-replay").onclick = () => toggleReplayDock()
+  $("#tool-replay").onclick = () => toggleReplayDock(true)
+  $("#tool-edit").onclick = () => { toolsMenu(false); setEditing(!S.editing) }
+  $("#tool-place").onclick = () => { toolsMenu(false); startCreatePlace() }
+  $("#btn-help").onclick = () => $("#keyboard-shortcuts").showModal()
+  bindTools()
+  const closeHelp = () => { $("#help-menu").open = false }
+  $("#help-keys").onclick = () => { closeHelp(); $("#keyboard-shortcuts").showModal() }
+  $("#help-start").onclick = () => { closeHelp(); $("#getting-started").showModal() }
+  document.addEventListener("click", (e) => { if (!e.target.closest("#help-menu")) closeHelp() })
+  $("#range-stats").onclick = () => toggleReplayDock()
+  document.addEventListener("replay:close", () => toggleReplayDock(false))
+  // the timeline (timeline_feed_controller.js)
+  const tl = $("#timeline-feed-frame")
+  tl.addEventListener("click", (e) => {
+    if (e.target.closest("[data-select-toggle]")) return setSelecting(!S.selecting)
+    if (e.target.closest("#sel-cancel")) return setSelecting(false)
+    if (e.target.closest("[data-add-place]")) return startCreatePlace()
+    if (e.target.closest("[data-day-note]")) return editDayNote()
+    if (e.target.closest("[data-check]")) { e.stopPropagation(); return updateSelectionBar() }
+    const selAct = e.target.closest("[data-selact]")
+    if (selAct) return review(selAct.dataset.selact, selectedEntries())
+    const undoToggle = e.target.closest("[data-review-undo]")
+    if (undoToggle) { const ul = undoToggle.nextElementSibling; ul.hidden = !ul.hidden; return undoToggle.setAttribute("aria-expanded", !ul.hidden) }
+    const unrev = e.target.closest("[data-unreview]")
+    if (unrev) return api(`api/visits/review/${unrev.dataset.unreview}`, { method: "DELETE" }).then(() => { dayCacheC.clear(); refreshTimeline() })
+    const delLeg = e.target.closest("[data-delleg]")
+    if (delLeg) { const x = S.dayData.entries[Number(delLeg.dataset.delleg)]; return deleteRange(x.start, x.end, `the points of this ${mode(x.mode).label.toLowerCase()} track`) }
+    const rp = e.target.closest("[data-replayleg]")
+    if (rp) { const x = S.dayData.entries[Number(rp.dataset.replayleg)]; toggleReplayDock(true); return replay.seek(x.start) }
+    if (e.target.closest("#clear-filters")) { $("#visit-search").value = ""; $$("#place-tags .tag-chip--active").forEach((t) => t.classList.remove("tag-chip--active")); return applyVisitFilters() }
+    if (e.target.closest("#all-days")) { $$("details.timeline-day[open]").forEach((d) => (d.open = false)); return }
+    const nav = e.target.closest("[data-daynav]")
+    if (nav) return selectDay(addDays(S.day, Number(nav.dataset.daynav)), true)
+    const edit = e.target.closest("[data-edit]")
+    if (edit) { e.stopPropagation(); return openEditor(edit) }
+    const visit = e.target.closest(".visit-row")
+    if (visit && !e.target.closest(".visit-row__editor")) {
+      if (S.selecting) { const c = visit.querySelector("[data-check]"); c.checked = !c.checked; return updateSelectionBar() }
+      replay.moveTo(Number(visit.dataset.startedAt))
+      return selectVisit(Number(visit.dataset.idx), true)
+    }
+    const leg = e.target.closest(".journey-leg[data-leg]")
+    if (leg) toggleLeg(leg)
+    // Clicking an event in the list puts the playhead on it.
+    const journey = e.target.closest(".timeline-entry--journey")
+    if (journey && !e.target.closest("button, a, input, select, .track-info-panel")) replay.moveTo(Number(journey.dataset.startedAt))
+    else if (leg) replay.moveTo(Number(leg.closest(".timeline-entry--journey")?.dataset.startedAt))
+  })
+  tl.addEventListener("change", (e) => {
+    if (e.target.matches("[data-setmode]")) return setSegmentMode(e.target)
+    const sp = e.target.closest("[data-showpts]")
+    if (sp) {
+      const x = S.dayData.entries[Number(sp.dataset.showpts)]
+      const pts = (S.dayData.track || []).filter((p) => p[0] >= x.start && p[0] <= x.end)
+      setData("leg-points", sp.checked ? { type: "FeatureCollection", features: pts.map((p) => ({ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [p[2], p[1]] } })) } : EMPTY)
+    }
+  })
+  // Opening a day of a period ("toggle" does not bubble, so capture it).
+  tl.addEventListener("click", async (e) => {
+    if (!e.target.closest("[data-geo-retry]")) return
+    try {
+      await api("api/geocode/retry", { method: "POST" })
+      toast("Trying the address lookup again", "success")
+      geocodeRetry = 0
+      if (S.day) selectDay(S.day, false)
+    } catch (err) { toast(err.message, "error") }
+  })
+  tl.addEventListener("toggle", (e) => { if (e.target.matches?.("details.timeline-day[name]")) rangeDayToggled(e.target) }, true)
+  tl.addEventListener("keydown", (e) => {
+    const visit = e.target.closest?.(".visit-row")
+    if (visit && (e.key === "Enter" || e.key === " ") && e.target === visit) { e.preventDefault(); replay.moveTo(Number(visit.dataset.startedAt)); selectVisit(Number(visit.dataset.idx), true) }
+  })
+  // Hover: the map dims everything outside the entry's time.
+  const trackOpen = () => $$("#timeline-feed-frame .track-info-panel:not(.hidden)").length > 0
+  tl.addEventListener("mouseover", (e) => {
+    const seg = e.target.closest("[data-seg]")
+    if (seg) return segHover(seg)
+    const el = e.target.closest(".visit-row, .timeline-entry--journey")
+    if (!el || el.contains(e.relatedTarget) || trackOpen()) return
+    entryHover(el)
+  })
+  tl.addEventListener("mouseout", (e) => {
+    const seg = e.target.closest("[data-seg]")
+    if (seg && !seg.contains(e.relatedTarget)) setData("seg-hl", EMPTY)
+    const el = e.target.closest(".visit-row, .timeline-entry--journey")
+    if (!el || el.contains(e.relatedTarget)) return
+    entryUnhover()
+  })
+  $("#visit-search").oninput = applyVisitFilters
+  $("#place-tags").onclick = (e) => {
+    const t = e.target.closest("[data-tag],[data-group]")
+    if (!t) return
+    t.classList.toggle("tag-chip--active")
+    t.setAttribute("aria-pressed", t.classList.contains("tag-chip--active"))
+    applyVisitFilters()
+  }
+  // layers tab
+  $("#layer-tiles").onchange = (e) => { S.layers[e.target.dataset.layer] = e.target.checked; store.set("layers", S.layers); applyLayerVisibility() }
+  $("#layer-tiles").addEventListener("mouseover", (e) => { const t = e.target.closest(".layer-tile"); if (t) showPreview(t) })
+  $("#layer-tiles").addEventListener("mouseout", (e) => { if (!e.relatedTarget?.closest?.(".layer-tile")) hidePreview() })
+  $("#layer-tiles").addEventListener("focusin", (e) => showPreview(e.target.closest(".layer-tile")))
+  $("#layer-tiles").addEventListener("focusout", hidePreview)
+  $("#layer-options").addEventListener("change", (e) => {
+    if (e.target.id === "lo-edit") return setEditing(e.target.checked)
+    if (e.target.dataset.gtoggle) {
+      const off = new Set(S.settings.groupsOff || [])
+      e.target.checked ? off.delete(e.target.dataset.gtoggle) : off.add(e.target.dataset.gtoggle)
+      saveSettings({ groupsOff: [...off] })
+      return drawPlaces()
+    }
+    if (e.target.id === "lo-speed") { saveSettings({ speedColors: e.target.checked }); drawPeriod(false); applyLayerVisibility() }
+    else if (e.target.matches("[data-speed], [data-color]")) {
+      saveSpeedStops(readSpeedRows())
+      if (e.target.matches("[data-speed]")) $("#speed-rows").innerHTML = speedRows()
+    }
+  })
+  $("#layer-options").addEventListener("input", (e) => { if (e.target.matches("[data-color]")) saveSpeedStops(readSpeedRows()) })
+  $("#layer-options").addEventListener("click", (e) => {
+    const rm = e.target.closest("[data-remove]")
+    if (rm) {
+      const stops = readSpeedRows()
+      if (stops.length > 2) { stops.splice(+rm.closest(".speed-row").dataset.i, 1); saveSpeedStops(stops); $("#speed-rows").innerHTML = speedRows() }
+    } else if (e.target.closest("#speed-add")) {
+      const stops = readSpeedRows()
+      saveSpeedStops([...stops, [(stops.at(-1)?.[0] ?? 0) + (isMi() ? 20 : 30), "#38bdf8"]])
+      $("#speed-rows").innerHTML = speedRows()
+    } else if (e.target.closest("#speed-reset")) {
+      saveSpeedStops(null)
+      $("#speed-rows").innerHTML = speedRows()
+    }
+  })
+  // how the map looks, under the layers
+  const sett = $("#layer-map")
+  let themeTimer
+  sett.addEventListener("input", (e) => {
+    const t = e.target
+    if (t.dataset.token) {
+      const th = S.settings.customTheme || { base: "noir", tokens: {} }
+      saveSettings({ customTheme: { ...th, tokens: { ...th.tokens, [t.dataset.token]: t.value } } })
+      t.nextElementSibling.nextElementSibling.textContent = t.value.toUpperCase()
+      clearTimeout(themeTimer)
+      themeTimer = setTimeout(() => reloadStyle("custom"), 150)
+      return
+    }
+    if (t.id === "s-color") saveSettings({ color: t.value })
+    else if (t.id === "s-width") saveSettings({ width: Number(t.value) })
+    else if (t.id === "s-opacity") saveSettings({ opacity: Number(t.value) })
+    else if (t.id === "s-split") saveSettings({ splitMin: Math.max(5, Number(t.value) || 60) })
+    else return
+    applyRouteStyle(); drawPeriod(false); updateRangeStats()
+  })
+  sett.addEventListener("change", async (e) => {
+    const t = e.target
+    if (t.id === "s-style") {
+      if (t.value === "custom" && !S.settings.customTheme) await applyTheme("noir")
+      $("#theme-custom").hidden = t.value !== "custom"
+      reloadStyle(t.value)
+    } else if (t.id === "s-live") saveSettings({ live: t.checked })
+    else if (t.dataset.poi) {
+      const off = new Set(S.settings.poiOff || [])
+      t.checked ? off.delete(t.dataset.poi) : off.add(t.dataset.poi)
+      saveSettings({ poiOff: [...off] }); reloadStyle()
+    }
+    else if (t.id === "s-globe") { saveSettings({ globe: t.checked }); map.setProjection?.({ type: t.checked ? "globe" : "mercator" }) }
+    else if (t.dataset.basemap) {
+      saveSettings({ basemap: { ...S.settings.basemap, [t.dataset.basemap]: t.checked } })
+      for (const id of TILE_LAYER_CATEGORIES[t.dataset.basemap]) if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", t.checked ? "visible" : "none")
+    }
+  })
+  sett.addEventListener("click", async (e) => {
+    const sw = e.target.closest("[data-theme]")
+    if (sw) {
+      await applyTheme(sw.dataset.theme)
+      $("#s-style").value = "custom"
+      $("#theme-custom").hidden = false
+      $("#theme-custom").open = true
+      return reloadStyle("custom")
+    }
+    if (e.target.closest("#s-reset-all")) {
+      if (!confirm("Reset the map's look to the defaults? Layers, colors, base map and points of interest.")) return
+      const { color, width, opacity, splitMin, globe, tiles, tilesFallback, poiOff, customTheme, speedColors, speedStops, speedStopsMi } = DEFAULT_SETTINGS
+      saveSettings({ color, width, opacity, splitMin, globe, tiles, tilesFallback, poiOff, customTheme, speedColors, speedStops, speedStopsMi, basemap: {} })
+      map.setProjection?.({ type: "mercator" })
+      await reloadStyle("light")
+      renderMapOptions(); applyRouteStyle(); drawPeriod(false)
+      return
+    }
+    if (e.target.id !== "s-reset") return
+    const { color, width, opacity, splitMin } = DEFAULT_SETTINGS
+    saveSettings({ color, width, opacity, splitMin })
+    renderMapOptions(); applyRouteStyle(); drawPeriod(false)
+  })
+  // search tab
+  $("#place-search").oninput = (e) => { clearTimeout(searchTimer); searchTimer = setTimeout(() => runSearch(e.target.value.trim()), 350) }
+}
+
+function bindMap() {
+  replay.bind()
+  bindEditing()
+  map.on("click", "visits", (e) => {
+    if (placing) return
+    const idx = e.features[0].properties.idx
+    selectVisit(idx, false)
+    visitPopup(idx)
+    $(`#timeline-feed-frame .visit-row[data-idx="${idx}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" })
+  })
+  map.on("click", "points", (e) => {
+    if (S.editing || map.queryRenderedFeatures(e.point, { layers: ["visits"] }).length) return
+    pointPopup(e.features[0])
+  })
+  // Hovering a visit on the map lights up its row, as in Dawarich.
+  map.on("mousemove", "visits", (e) => {
+    const idx = e.features[0]?.properties.idx
+    $$("#timeline-feed-frame .visit-row.hl").forEach((r) => r.classList.remove("hl"))
+    const row = $(`#timeline-feed-frame .visit-row[data-idx="${idx}"]`)
+    if (row) { row.classList.add("hl"); row.scrollIntoView({ block: "nearest", behavior: "smooth" }) }
+  })
+  map.on("mouseleave", "visits", () => $$("#timeline-feed-frame .visit-row.hl").forEach((r) => r.classList.remove("hl")))
+  // A named place on the map: its name, and the way into everything the place page knows about it.
+  map.on("click", "places-fill", (e) => {
+    if (placing || S.editing) return
+    const under = ["visits", "points"].filter((l) => map.getLayer(l))
+    if (under.length && map.queryRenderedFeatures(e.point, { layers: under }).length) return // a stop or a point was meant
+    const p = e.features[0]?.properties
+    if (!p?.name) return
+    new maplibregl.Popup({ offset: 8, maxWidth: "280px" }).setLngLat(e.lngLat).setHTML(`
+      <div class="popup-header">${esc(p.name)}</div>
+      ${p.group ? `<div class="popup-sub">${esc(p.group)}</div>` : ""}
+      <div class="popup-actions"><a class="btn btn-xs btn-outline" href="#place/p/${encodeURIComponent(p.name)}/all">${icon("chart-column", "w-3 h-3")} Place stats</a>
+      ${p.group ? `<a class="btn btn-xs btn-ghost" href="#place/g/${encodeURIComponent(p.group)}/all">${esc(p.group)} stats</a>` : ""}</div>`).addTo(map)
+  })
+  map.on("click", (e) => { if (placing) createPlaceAt(e.lngLat) })
+  ;["visits", "points", "places-fill"].forEach((l) => {
+    map.on("mouseenter", l, () => (map.getCanvas().style.cursor = "pointer"))
+    map.on("mouseleave", l, () => (map.getCanvas().style.cursor = ""))
+  })
+}
+
+function bindKeys() {
+  // keyboard, like Dawarich: T, L, /, S, R, ?, Esc, arrows
+  document.addEventListener("keydown", (e) => {
+    const typing = e.target.matches("input:not([type=checkbox]):not([type=radio]):not([type=range]), select, textarea")
+    if (typing || e.metaKey || e.ctrlKey || e.altKey || !$("#page-data").hidden || $("dialog[open]")) return
+    if (S.editing && (e.key === "Delete" || e.key === "Backspace") && S.selectedPoints.size) return deletePoints([...S.selectedPoints])
+    if (e.target.matches("input") && e.key !== "Escape") e.target.blur()
+    const k = e.key
+    if (k === "t" || k === "T") openPanel("timeline")
+    else if (k === "l" || k === "L") openPanel("layers")
+    else if (k === "s" || k === "S") location.hash = "#settings/general"
+    else if (k === "/") { e.preventDefault(); openPanel("search", false) }
+    else if (k === "c" || k === "C") toolsMenu()
+    else if (k === "r" || k === "R") toggleReplayDock()
+    else if (k === "?") $("#keyboard-shortcuts").showModal()
+    else if (k === "Escape") {
+      if (!$("#tools-pop").hidden) toolsMenu(false)
+      else if ($("#period-picker").open) $("#period-picker").open = false
+      else if (placing) { placing = false; map.getCanvas().style.cursor = "" }
+      else closePanel()
+    }
+    else if (S.panel === "timeline" && (k === "ArrowLeft" || k === "ArrowRight")) {
+      const dir = k === "ArrowLeft" ? -1 : 1
+      if (periodIsDay() && S.day) selectDay(addDays(S.day, dir), true)
+      else stepRangeDay(dir)
+    }
+    else if (k === " " && $("#replay-dock").classList.contains("open")) { e.preventDefault(); replay.toggle() }
+  })
+}
+
+// ---------------------------------------------------------------- boot
+async function main() {
+  ;[S.cfg, S.me] = await Promise.all([api("api/config"), api("api/me").catch(() => null)])
+  if (S.cfg.tz && S.cfg.tz !== "Local" && S.cfg.tz !== "UTC") S.tz = S.cfg.tz
+  setupFormatters()
+  applyChrome()
+  initTheme(onThemeChange)
+  fillIcons()
+  initHAStatus()
+  setHAStatus()
+  document.addEventListener("zones:changed", () => afterDataChange())
+  // Don't hold the page for the first map tiles: menus, My data and the
+  // timeline work while the basemap is still loading.
+  const mapReady = initMap()
+  await Promise.all([refreshZones(), loadUsers()])
+  // Open on the latest day with data, as a fresh Dawarich map does; the
+  // period button names it before the basemap has loaded.
+  const u = currentUser()
+  const lastDay = u?.last ? ymdOf(new Date(u.last * 1000)) : ymdOf(new Date())
+  setPeriod(...dayBounds(lastDay))
+  bind()
+  bindKeys()
+  route()
+  // The timeline opens straight away; the map catches up when its first
+  // tiles arrive (addAppLayers draws whatever is loaded by then).
+  const deep = location.hash.match(/^#map\/day\/(\d{4}-\d{2}-\d{2})/)
+  booted = true
+  if (deep) selectDay(deep[1], true)
+  else if (store.get("panel", null) === "timeline") openPanel("timeline")
+  else loadPeriod()
+  await mapReady
+  bindMap()
+  // The Replay bar is open unless it was closed by hand last time.
+  if (store.get("replay", true)) toggleReplayDock(true)
+  if (S.dayData?.track?.length) fitToPoints(S.dayData.track, 60, 0)
+  else if (S.points.length) fitToPoints(S.points, 60, 0)
+  window.addEventListener("beforeunload", () => store.set("panel", S.panel))
+  refreshLive()
+  if (!S.users.some((x) => x.points) && !store.get("onboarded", false)) {
+    store.set("onboarded", true)
+    $("#getting-started").showModal()
+  }
+
+  // Where they are right now is cheap to ask, so it is asked often.
+  setInterval(() => { if (!document.hidden) refreshLive().catch(() => {}) }, 15000)
+  setInterval(async () => {
+    S.cfg = await api("api/config").catch(() => S.cfg)
+    setHAStatus()
+    applyChrome()
+    if (S.settings.live === false || document.hidden || S.end < new Date(Date.now() - 86400000) || !$("#page-data").hidden) return
+    if (S.panel === "timeline" && S.day === ymdOf(new Date())) {
+      const data = await fetchDay(S.day)
+      if (!data.error && periodIsDay() && !S.selecting && !$$("#timeline-feed-frame .visit-row__editor, #timeline-feed-frame .track-info-panel:not(.hidden)").length) { S.dayData = data; renderDay(data); drawDayOnMap(false) }
+    }
+    if (!replay.playing) loadPeriod(false)
+  }, 60000)
+}
+
+// Point edits (map editing UI still to come; timeline deletes use these).
+async function undoEdit(id) {
+  try { await api(`api/edits/${id}/undo`, { method: "POST" }); toast("Undone", "success"); afterEdit() } catch (err) { toast(err.message, "error") }
+}
+function afterEdit() {
+  forgetCalendar()
+  dayCacheC.clear()
+  historyCtl?.refresh()
+  refreshTimeline()
+}
+
+// For views.js: a map with the user's basemap, for trip pages.
+// `extra` makes a bare map for drawing a picture (no controls, no gestures): the trip thumbnails.
+export async function makeMap(container, extra = null) {
+  const m = new maplibregl.Map({ container, style: await buildStyle(S.style), center: [10, 50], zoom: 3, attributionControl: false, ...extra })
+  if (extra) return { map: m, maplibregl }
+  m.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right")
+  m.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right")
+  return { map: m, maplibregl }
+}
+export { selectDay }
+
+// For data.js: open the map on a place.
+export function showPlace(lat, lon) {
+  location.hash = "#map"
+  setTimeout(() => { map?.resize(); map?.flyTo({ center: [lon, lat], zoom: 16, duration: 700 }) }, 80)
+}
+
+// For data.js: open the map on a range (unix seconds), as another person's if given.
+export function showPeriod(fromTs, toTs, userId, { timeline = false } = {}) {
+  const prev = { userId: S.userId, start: S.start, end: S.end }
+  if (userId && S.userId !== userId) {
+    S.userId = userId
+    store.set("user", userId)
+    renderUserMenu()
+    forgetCalendar()
+  }
+  location.hash = "#map"
+  const [a, b] = [dayBounds(ymdOf(new Date(fromTs * 1000)))[0], dayBounds(ymdOf(new Date(toTs * 1000)))[1]]
+  setTimeout(() => {
+    // From a trip: the days as a diary beside the map, the map framed on the whole route.
+    if (timeline && S.panel !== "timeline") { S.day = null; fitRange = true; setPeriod(a, b); openPanel("timeline", false) }
+    else applyPeriod(a, b)
+  }, 60)
+  // Moving to another person and to old dates makes it look as if today's data is gone, so say so and offer the way back.
+  const who = currentUser()?.name
+  const f = fmt.short
+  const when = ymdOf(a) === ymdOf(b) ? f.format(a) : `${f.format(a)} – ${f.format(b)}`
+  toast(`Showing ${who ? who + "'s history" : "history"} for ${when}`, "info", {
+    label: "Back",
+    fn: () => {
+      if (prev.userId !== S.userId) switchUser(prev.userId)
+      if (prev.start && prev.end) applyPeriod(prev.start, prev.end)
+    },
+  })
+}
+
+// For data.js: refresh map-side state after imports and edits.
+export async function afterDataChange() {
+  forgetCalendar()
+  dayCacheC.clear()
+  await Promise.all([refreshZones(), loadUsers()])
+}
+
+main().catch((e) => {
+  console.error(e)
+  document.body.insertAdjacentHTML("afterbegin", `<p style="padding:16px;color:#ef4444">Failed to start: ${esc(e.message)}</p>`)
+})
