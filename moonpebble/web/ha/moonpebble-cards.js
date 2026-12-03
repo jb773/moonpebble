@@ -16,7 +16,7 @@
 //
 // Nothing is hard-wired to entity ids: people are found by what the sensor
 // says it is, so renamed entities keep working.
-const VERSION = "0.4.0"
+const VERSION = "0.4.1"
 
 // ------------------------------------------------------------------ strings
 const STRINGS = {

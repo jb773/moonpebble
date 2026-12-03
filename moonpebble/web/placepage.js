@@ -1,7 +1,7 @@
 // A place's own page: one place, or a group such as Work, over all time or any stretch of it.
 // The range arrives in the address (#place/p/Gym/2026) so the page carries the stats page's filter,
 // and zooming in or out only changes the address.
-import { $, esc, api, icon, fmt, durShort, currentUser, hm } from "./util.js"
+import { $, esc, api, icon, fmt, durShort, currentUser, hmSpan, loader } from "./util.js"
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -46,7 +46,7 @@ export async function renderPlace(kind, rawName, range = "all") {
   const r = parseRange(range)
   const back = r.kind === "all" || r.kind === "year" ? `#stats/${range}` : "#stats"
   if (!u || !name) { root.innerHTML = `<div class="data-inner"><div class="card"><p class="muted">Nothing to show.</p><a class="link" href="#stats">Back to Stats</a></div></div>`; return }
-  root.innerHTML = `<div class="data-inner"><div class="page-head"><h1>${esc(name)}</h1></div><div class="card">${'<div class="skeleton"></div>'.repeat(5)}</div></div>`
+  root.innerHTML = `<div class="data-inner"><div class="page-head"><h1>${esc(name)}</h1></div><div class="card">${loader("Gathering visits…")}</div></div>`
   const q = new URLSearchParams({ user: u.id, [PARAM[kind] || "place"]: name })
   if (r.from) { q.set("from", r.from); q.set("to", r.to) }
   let d
@@ -156,7 +156,7 @@ export async function renderPlace(kind, rawName, range = "all") {
   }
   const drawVisits = () => {
     $("#place-visits").innerHTML = d.list.slice(0, shown).map((v) => `<tr>
-      <td><a class="link" href="#map/day/${v.date}">${dayText(v.date)}</a></td><td>${hm(v.start)}–${hm(v.end)}</td>
+      <td><a class="link" href="#map/day/${v.date}">${dayText(v.date)}</a></td><td class="place-when">${hmSpan(v.start, v.end)}</td>
       ${mine ? `<td>${esc(v.place)}</td>` : ""}<td class="n">${durShort(v.duration_s)}</td></tr>`).join("")
     $("#place-more").hidden = shown >= d.list.length
   }

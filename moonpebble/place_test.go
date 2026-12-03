@@ -327,3 +327,101 @@ func TestTripNamesFocusOnWhereTheTimeWent(t *testing.T) {
 		}
 	}
 }
+
+// A stay that runs through midnight is one stay, not two cut at 12:00 AM.
+func TestPlaceStayAcrossMidnightIsOneVisit(t *testing.T) {
+	loc, _ := time.LoadLocation("Europe/Berlin")
+	st := newStore(t)
+	uid, _ := st.CreateUser("Sam", "person.test", "#ff0000")
+	st.AddPlaceIn("Flat", 52.5200, 13.4050, 80, "user", "Home")
+	in, _ := st.NewInserter()
+	// A fix every 30 minutes at home from 20:00 on the 4th to 06:00 on the 5th.
+	start := time.Date(2026, 5, 4, 20, 0, 0, 0, loc)
+	for i := 0; i <= 20; i++ {
+		in.Add(Point{TS: start.Add(time.Duration(i) * 30 * time.Minute).Unix(), Lat: 52.5200, Lon: 13.4050, Source: "person.test"})
+	}
+	in.Close()
+	cfg := &Config{Timeline: defaultTimeline, Loc: loc, DistanceUnit: "km"}
+	srv := httptest.NewServer(NewServer(cfg, st, nil, nil))
+	defer srv.Close()
+
+	var p PlaceDetail
+	json.Unmarshal(get(t, srv.URL+fmt.Sprintf("/api/place?user=%d&place=Flat", uid)), &p)
+	if p.Visits != 1 || len(p.List) != 1 {
+		t.Fatalf("one stay through midnight should be one visit: %+v", p)
+	}
+	if want := int64(10 * 3600); p.LongestS < want-1800 || p.LongestS != p.DurationS {
+		t.Fatalf("longest %d, total %d: the stay was cut at midnight", p.LongestS, p.DurationS)
+	}
+}
+
+// A day with no points of its own, after an evening at home, is still a day at home on the timeline.
+// The stay must carry through it instead of looking like it ended at midnight.
+func TestPlaceStayCarriesThroughADayWithoutPoints(t *testing.T) {
+	loc, _ := time.LoadLocation("Europe/Berlin")
+	st := newStore(t)
+	uid, _ := st.CreateUser("Sam", "person.test", "#ff0000")
+	st.AddPlaceIn("Flat", 52.5200, 13.4050, 80, "user", "Home")
+	in, _ := st.NewInserter()
+	// Home from 20:00 to 23:30 on the 4th.
+	start := time.Date(2026, 5, 4, 20, 0, 0, 0, loc)
+	for i := 0; i <= 7; i++ {
+		in.Add(Point{TS: start.Add(time.Duration(i) * 30 * time.Minute).Unix(), Lat: 52.5200, Lon: 13.4050, Source: "person.test"})
+	}
+	// Nothing on the 5th, then a morning at home on the 6th.
+	for i := 0; i <= 4; i++ {
+		in.Add(Point{TS: time.Date(2026, 5, 6, 8, 0, 0, 0, loc).Add(time.Duration(i) * 30 * time.Minute).Unix(), Lat: 52.5200, Lon: 13.4050, Source: "person.test"})
+	}
+	in.Close()
+	cfg := &Config{Timeline: defaultTimeline, Loc: loc, DistanceUnit: "km"}
+	srv := httptest.NewServer(NewServer(cfg, st, nil, nil))
+	defer srv.Close()
+
+	var p PlaceDetail
+	json.Unmarshal(get(t, srv.URL+fmt.Sprintf("/api/place?user=%d&place=Flat&from=2026-05-01&to=2026-05-10", uid)), &p)
+	if p.Visits != 1 || p.Days != 3 {
+		t.Fatalf("want one stay over three days, got %d visits over %d days: %+v", p.Visits, p.Days, p.List)
+	}
+	if p.LongestS < 40*3600 {
+		t.Fatalf("stay was cut at midnight: longest %d s", p.LongestS)
+	}
+}
+
+// Looking at a range that cuts through a long stay shows the whole stay, not a piece ending at 12:00 AM.
+func TestPlaceStayIsShownWholeAcrossTheRangeEdge(t *testing.T) {
+	loc, _ := time.LoadLocation("Europe/Berlin")
+	st := newStore(t)
+	uid, _ := st.CreateUser("Sam", "person.test", "#ff0000")
+	st.AddPlaceIn("Flat", 52.5200, 13.4050, 80, "user", "Home")
+	in, _ := st.NewInserter()
+	// Home from the evening of the 4th until the morning of the 7th.
+	start := time.Date(2026, 5, 4, 20, 0, 0, 0, loc)
+	end := time.Date(2026, 5, 7, 10, 0, 0, 0, loc)
+	for ts := start; !ts.After(end); ts = ts.Add(30 * time.Minute) {
+		in.Add(Point{TS: ts.Unix(), Lat: 52.5200, Lon: 13.4050, Source: "person.test"})
+	}
+	in.Close()
+	cfg := &Config{Timeline: defaultTimeline, Loc: loc, DistanceUnit: "km"}
+	srv := httptest.NewServer(NewServer(cfg, st, nil, nil))
+	defer srv.Close()
+
+	var firstEnd int64
+	for _, r := range []string{"from=2026-05-04&to=2026-05-04", "from=2026-05-05&to=2026-05-05", "from=2026-05-07&to=2026-05-07", "from=2026-05-01&to=2026-05-31"} {
+		var p PlaceDetail
+		json.Unmarshal(get(t, srv.URL+fmt.Sprintf("/api/place?user=%d&place=Flat&%s", uid, r)), &p)
+		if p.Visits != 1 || len(p.List) != 1 {
+			t.Fatalf("%s: want one visit, got %+v", r, p.List)
+		}
+		v := p.List[0]
+		// The timeline carries a stay on after the last fix, so it ends at or after that fix; what matters
+		// is that every view of it agrees and none stops at midnight.
+		if v.Start != start.Unix() || v.End < end.Unix() {
+			t.Fatalf("%s: stay is %s to %s, want from %s to at least %s", r, time.Unix(v.Start, 0).In(loc), time.Unix(v.End, 0).In(loc), start, end)
+		}
+		if firstEnd == 0 {
+			firstEnd = v.End
+		} else if v.End != firstEnd {
+			t.Fatalf("%s: ends %s, another view says %s", r, time.Unix(v.End, 0).In(loc), time.Unix(firstEnd, 0).In(loc))
+		}
+	}
+}

@@ -24,7 +24,7 @@ import (
 //go:embed web
 var webFS embed.FS
 
-var version = "0.4.0"
+var version = "0.4.1"
 
 // Same Protomaps vector tiles Dawarich uses by default. TILE_URL may point
 // at other Protomaps-schema vector tiles ({z}/{x}/{y}.mvt|.pbf) or at any

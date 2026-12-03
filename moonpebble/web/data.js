@@ -1,6 +1,6 @@
 // "My data": imports, places, people and Home Assistant. Mirrors Dawarich's
 // My data menu, minus photos, sharing and cloud.
-import { $, $$, esc, api, toast, icon, S, currentUser, fmt, avatar, pretty, ymdOf, addDays, dayBounds, speed, dist, durShort, len, lenUnit, lenFromM, lenToM , groupColor } from "./util.js"
+import { $, $$, esc, api, toast, icon, S, currentUser, fmt, avatar, pretty, ymdOf, addDays, dayBounds, speed, dist, durShort, len, lenUnit, lenFromM, lenToM , groupColor, loader } from "./util.js"
 import { openPlaceEditor } from "./placeedit.js"
 import { noteDialog } from "./notes.js"
 import { afterDataChange, selectDay, showPeriod, showPlace } from "./app.js"
@@ -13,7 +13,7 @@ export async function renderData(which = tab) {
   $$("#data-tabs .tab").forEach((a) => a.classList.toggle("tab-active", a.dataset.dtab === tab))
   $("#data-title").textContent = TABS[tab]
   const body = $("#data-body")
-  body.innerHTML = `<div class="card">${'<div class="skeleton"></div>'.repeat(4)}</div>`
+  body.innerHTML = `<div class="card">${loader()}</div>`
   try {
     if (tab === "imports") await renderImports(body)
     else if (tab === "export") await renderExport(body)

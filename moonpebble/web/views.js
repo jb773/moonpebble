@@ -1,7 +1,7 @@
 // Trips and Stats pages: a lighter take on Dawarich's trips, stats and
 // insights. Charts are plain SVG/HTML, colors come from the validated mode
 // palette and the theme, and every chart has hover detail and a text twin.
-import { $, $$, esc, api, toast, icon, S, store, groupTrips, currentUser, fmt, dist, durShort, mode, modeVar, MODES, haversine, hm, ymdOf } from "./util.js"
+import { $, $$, esc, api, toast, icon, S, store, groupTrips, currentUser, fmt, dist, durShort, mode, modeVar, MODES, haversine, hm, ymdOf, loader } from "./util.js"
 import { makeMap, showPeriod } from "./app.js"
 import { tripPicture, releaseThumbs } from "./tripthumbs.js"
 import { openPlaceEditor } from "./placeedit.js"
@@ -143,7 +143,7 @@ export async function renderTrips(id) {
   const u = currentUser()
   if (!u) { root.innerHTML = `<div class="data-inner"><div class="card"><p class="muted">No people yet.</p></div></div>`; return }
   if (id) return renderTrip(Number(id))
-  root.innerHTML = `<div class="data-inner"><div class="page-head"><h1>Trips</h1></div><div class="card">${'<div class="skeleton"></div>'.repeat(4)}</div></div>`
+  root.innerHTML = `<div class="data-inner"><div class="page-head"><h1>Trips</h1></div><div class="card">${loader("Loading trips…")}</div></div>`
   let tripsBy = store.get("tripsBy", "month")
   // The trips come first; the suggestions look through two years of days and fill in when they are ready.
   let trips = await api(`api/trips?user=${u.id}`)
@@ -356,7 +356,7 @@ function tripDialog(t) {
 
 async function renderTrip(id) {
   const root = $("#page-trips")
-  root.innerHTML = `<div class="data-inner"><div class="card">${'<div class="skeleton"></div>'.repeat(5)}</div></div>`
+  root.innerHTML = `<div class="data-inner"><div class="card">${loader("Loading trip…")}</div></div>`
   let d
   try { d = await api(`api/trips/${id}`) } catch (e) { root.innerHTML = `<div class="data-inner"><div class="card">${esc(e.message)}</div></div>`; return }
   const t = d.trip
@@ -430,7 +430,7 @@ export async function renderStats(arg) {
   if (!u) { root.innerHTML = `<div class="data-inner"><div class="card"><p class="muted">No people yet.</p></div></div>`; return }
   statsRange = /^\d{4}$/.test(arg || "") ? arg : "all"
   const isAll = statsRange === "all"
-  root.innerHTML = `<div class="data-inner"><div class="page-head"><h1>Stats</h1></div><div class="card">${'<div class="skeleton"></div>'.repeat(6)}</div></div>`
+  root.innerHTML = `<div class="data-inner"><div class="page-head"><h1>Stats</h1></div><div class="card">${loader("Adding it all up…")}</div></div>`
   const st = await api(`api/stats?user=${u.id}${isAll ? "" : `&year=${statsRange}`}`)
   const T = st.totals
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]

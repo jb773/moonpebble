@@ -160,6 +160,15 @@ export function setupFormatters() {
   }
 }
 export const hm = (ts) => fmt.hm.format(new Date(ts * 1000))
+// "8:50 PM–1:04 PM (+1)": how many days after it started a stretch ends, the way an airline ticket says it.
+export function hmSpan(start, end) {
+  const off = Math.round((utcDate(ymdOf(new Date(end * 1000))) - utcDate(ymdOf(new Date(start * 1000)))) / 864e5)
+  const plus = off > 0 ? ` <small class="day-plus" title="Ends ${off === 1 ? "the next day" : `${off} days later`}">(+${off})</small>` : ""
+  return `${hm(start)}–${hm(end)}${plus}`
+}
+// The loading indicator for a page waiting on its data: pebbles lighting up one after another.
+export const loader = (label = "Loading…") =>
+  `<div class="mp-loader" role="status" aria-live="polite"><div class="mp-loader__trail" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><p class="mp-loader__label">${esc(label)}</p></div>`
 // ---- places in another time zone: what time it was there, and how far ahead or behind
 function zoneOffsetMin(zone, ms) {
   try {

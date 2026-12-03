@@ -403,6 +403,11 @@ a.vbars__col { text-decoration: none; cursor: pointer; }
 .place-spots li, .place-weekdays li { display: grid; grid-template-columns: minmax(0, 1fr) 6rem auto; gap: .6rem; align-items: center; padding: .25rem 0; font-size: .875rem; }
 .place-weekdays li { grid-template-columns: 2.5rem minmax(0, 1fr) auto; }
 .visit-row__stats { display: inline-flex; align-items: center; gap: .2rem; margin-left: .45rem; padding: .05rem .4rem; border-radius: 9999px; font-size: .6875rem; font-weight: 500; line-height: 1.3; color: oklch(var(--bc) / .55); background: oklch(var(--bc) / .06); vertical-align: middle; white-space: nowrap; }
+/* In a narrow panel the name was squeezed by the pill beside it and broke mid-word.
+   Let the pill drop to its own line instead, and only break inside a word if it can't fit at all. */
+.visit-row__title { flex-wrap: wrap; row-gap: .1rem; }
+.visit-row__title > span { flex: 1 1 auto; overflow-wrap: break-word; word-break: normal; }
+.visit-row__title .visit-row__stats { flex: 0 0 auto; margin-left: 0; }
 .visit-row__stats:hover { color: oklch(var(--p)); background: oklch(var(--p) / .12); }
 .place-heat__row i.heat-1 { background: rgba(34, 197, 94, .15); } .place-heat__row i.heat-2 { background: rgba(34, 197, 94, .3); } .place-heat__row i.heat-3 { background: rgba(34, 197, 94, .5); } .place-heat__row i.heat-4 { background: rgba(34, 197, 94, .7); } .place-heat__row i.heat-5 { background: rgba(34, 197, 94, .88); }
 .avatar--photo { background-size: cover; background-position: center; color: transparent; }
@@ -668,3 +673,33 @@ a.vbars__col { text-decoration: none; cursor: pointer; }
 .replay-what[data-href] { cursor: pointer; text-decoration: underline dotted oklch(var(--bc) / .4); text-underline-offset: 3px; }
 .replay-what[data-href]:hover { color: oklch(var(--p)); }
 .search-hit__stats, .popup-actions .btn, .visit-row__stats { text-decoration: none; }
+
+/* Unconfirmed ("suggested") visits are most of a real timeline, so they only dim slightly; the
+   "review" tag and the edit button still mark them. Full strength on hover, focus or when open. */
+.visit-row--subdued { opacity: 0.82; transition: opacity .15s; }
+.visit-row--subdued:hover, .visit-row--subdued:focus-within, .visit-row--subdued.visit-row--selected { opacity: 1; }
+
+/* "(+1)" after an end time that falls on a later day, like an airline ticket. */
+.place-when { white-space: nowrap; }
+.day-plus { margin-left: .2em; font-size: .72em; font-weight: 600; letter-spacing: .02em; color: oklch(var(--bc) / .55); vertical-align: .05em; }
+
+/* Loading indicator: a trail of pebbles lighting up one after another in the moonlight.
+   It fades in after a beat, so a page that loads quickly never flashes it. */
+.mp-loader { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.1rem; min-height: 11rem; padding: 2rem 1rem; opacity: 0; animation: mp-fade .35s ease .18s forwards; }
+.mp-loader__trail { display: flex; align-items: flex-end; gap: .75rem; height: 2.1rem; }
+.mp-loader__trail i { display: block; width: .9rem; height: .62rem; border-radius: 50% 50% 46% 46% / 62% 62% 38% 38%; background: oklch(var(--bc) / .16); animation: mp-pebble 1.6s cubic-bezier(.45, 0, .2, 1) infinite; }
+.mp-loader__trail i:nth-child(1) { width: .7rem;  height: .5rem;  animation-delay: 0s; }
+.mp-loader__trail i:nth-child(2) { width: .95rem; height: .66rem; animation-delay: .16s; }
+.mp-loader__trail i:nth-child(3) { width: 1.1rem; height: .76rem; animation-delay: .32s; }
+.mp-loader__trail i:nth-child(4) { width: .9rem;  height: .6rem;  animation-delay: .48s; }
+.mp-loader__trail i:nth-child(5) { width: .75rem; height: .5rem;  animation-delay: .64s; }
+.mp-loader__label { margin: 0; font-size: .8125rem; letter-spacing: .02em; color: oklch(var(--bc) / .55); }
+@keyframes mp-pebble {
+  0%, 62%, 100% { background: oklch(var(--bc) / .16); box-shadow: 0 0 0 0 oklch(var(--p) / 0); transform: translateY(0); }
+  26% { background: oklch(var(--p)); box-shadow: 0 0 .95rem .12rem oklch(var(--p) / .45); transform: translateY(-.5rem); }
+}
+@keyframes mp-fade { to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .mp-loader__trail i { animation: mp-pebble-calm 2.4s ease-in-out infinite; }
+  @keyframes mp-pebble-calm { 50% { background: oklch(var(--p) / .6); } }
+}

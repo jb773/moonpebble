@@ -99,6 +99,37 @@ func (s *Server) entryPlace(e Entry) (name, kind string, pending bool) {
 	return name, kind, false
 }
 
+// stayDays is the days with points, plus the empty days between two that have them (up to three in a row).
+// A day with no points of its own (the phone was off or still) is not empty on the timeline when a stay
+// carries over into it: it shows the whole day there. Leaving those days out made such a stay look like it
+// ended at midnight.
+func (s *Server) stayDays(u User, from, to time.Time, loc *time.Location) []time.Time {
+	days := s.dataDays(u, from, to, loc)
+	now := time.Now()
+	n := len(days)
+	for i := 0; i+1 < n; i++ {
+		a, b := days[i], days[i+1]
+		var gap []time.Time
+		for k := 1; k <= 4; k++ {
+			d := time.Date(a.Year(), a.Month(), a.Day()+k, 0, 0, 0, 0, loc)
+			if !d.Before(b) {
+				break
+			}
+			gap = append(gap, d)
+		}
+		if len(gap) > 3 {
+			continue // too long to be a stay; the data really stopped
+		}
+		for _, d := range gap {
+			if d.Before(to) && d.Before(now) {
+				days = append(days, d)
+			}
+		}
+	}
+	sort.Slice(days, func(i, j int) bool { return days[i].Before(days[j]) })
+	return days
+}
+
 func (s *Server) computePlace(u User, q placeQuery, from, to time.Time, openFrom, openTo bool) PlaceDetail {
 	loc := s.locNow()
 	place, group := q.place, q.group
@@ -125,7 +156,19 @@ func (s *Server) computePlace(u User, q placeQuery, from, to time.Time, openFrom
 	spots := map[string]*PlaceSpot{}
 	days := map[string]bool{}
 	var all []PlaceVisit
-	for _, day := range s.dataDays(u, from, to, loc) {
+	type placePart struct {
+		date string
+		dur  int64
+	}
+	type placeHit struct {
+		e          Entry
+		name, kind string
+		addr       *Address
+		date       string
+		parts      []placePart // the stay as the days saw it, for the counts that are about days
+	}
+	var hits []placeHit
+	for _, day := range s.stayDays(u, from, to, loc) {
 		d := cachedUserDay(s.st, u, day, loc, s.cfg.Timeline, zones)
 		date := day.Format("2006-01-02")
 		for _, e := range d.Entries {
@@ -167,67 +210,142 @@ func (s *Server) computePlace(u User, q placeQuery, from, to time.Time, openFrom
 			if pending {
 				pd.Pending++
 			}
-			dur := e.End - e.Start
-			if e.Group != "" && group == "" {
-				pd.Group = e.Group
+			// Days are cut at midnight, so one stay running through it arrives as two entries: the second opens
+			// exactly at the start of the day, where the first ended. Count them as the one stay they are.
+			if n := len(hits); n > 0 && e.Start == day.Unix() && hits[n-1].e.End == e.Start && hits[n-1].name == name {
+				hits[n-1].e.End = e.End
+				hits[n-1].parts = append(hits[n-1].parts, placePart{date, e.End - e.Start})
+				continue
 			}
-			pd.Visits++
-			pd.DurationS += dur
-			days[date] = true
-			if dur > pd.LongestS {
-				pd.LongestS, pd.LongestDate = dur, date
+			hits = append(hits, placeHit{e: e, name: name, kind: kind, addr: addr, date: date, parts: []placePart{{date, e.End - e.Start}}})
+		}
+	}
+	// A stay that runs across the edge of the range is cut there by the day-by-day view: a year ends at 12:00 AM
+	// on January 1st even if you were home until the 3rd. Follow it past the edge, so the stay is shown whole.
+	if len(hits) > 0 {
+		now := time.Now()
+		// The same rule as for the days inside the range: a day counts if it has points, or sits in a short gap
+		// between days that do. Where the data simply stops, so does the stay.
+		at := func(day time.Time, k int) time.Time {
+			return time.Date(day.Year(), day.Month(), day.Day()+k, 0, 0, 0, 0, loc)
+		}
+		has := func(a, b time.Time) bool { return len(s.dataDays(u, a, b, loc)) > 0 }
+		usable := func(day time.Time) bool {
+			return has(day, at(day, 1)) || has(at(day, -3), day) && has(at(day, 1), at(day, 4))
+		}
+		sameStay := func(day time.Time, first bool, h *placeHit) (Entry, bool) {
+			if !usable(day) {
+				return Entry{}, false
 			}
-			if pd.ShortestS == 0 || dur < pd.ShortestS {
-				pd.ShortestS = dur
+			d := cachedUserDay(s.st, u, day, loc, s.cfg.Timeline, zones)
+			if len(d.Entries) == 0 {
+				return Entry{}, false
 			}
-			if pd.First == 0 || e.Start < pd.First {
-				pd.First = e.Start
+			e := d.Entries[len(d.Entries)-1]
+			if first {
+				e = d.Entries[0]
 			}
-			if e.End > pd.Last {
-				pd.Last = e.End
+			if e.Kind != "stay" {
+				return Entry{}, false
 			}
-			if where {
-				ds := dayStats[date]
+			if name, _, _ := s.entryPlace(e); name != h.name {
+				return Entry{}, false
+			}
+			return e, true
+		}
+		if h := &hits[len(hits)-1]; !openTo && h.e.End == to.Unix() {
+			for next, n := to, 0; n < 120 && next.Before(now); n++ {
+				e, ok := sameStay(next, true, h)
+				if !ok || e.Start != next.Unix() {
+					break
+				}
+				h.e.End = e.End
+				next = time.Date(next.Year(), next.Month(), next.Day()+1, 0, 0, 0, 0, loc)
+				if e.End != next.Unix() {
+					break
+				}
+			}
+		}
+		if h := &hits[0]; !openFrom && h.e.Start == from.Unix() {
+			for prev, n := time.Date(from.Year(), from.Month(), from.Day()-1, 0, 0, 0, 0, loc), 0; n < 120; n++ {
+				e, ok := sameStay(prev, false, h)
+				if !ok || e.End != time.Date(prev.Year(), prev.Month(), prev.Day()+1, 0, 0, 0, 0, loc).Unix() {
+					break
+				}
+				h.e.Start = e.Start
+				if e.Start != prev.Unix() {
+					break
+				}
+				prev = time.Date(prev.Year(), prev.Month(), prev.Day()-1, 0, 0, 0, 0, loc)
+			}
+		}
+	}
+	for _, h := range hits {
+		e, name, kind, addr, date := h.e, h.name, h.kind, h.addr, h.date
+		dur := e.End - e.Start
+		if e.Group != "" && group == "" {
+			pd.Group = e.Group
+		}
+		pd.Visits++
+		pd.DurationS += dur
+		for _, pt := range h.parts {
+			days[pt.date] = true
+		}
+		if dur > pd.LongestS {
+			pd.LongestS, pd.LongestDate = dur, date
+		}
+		if pd.ShortestS == 0 || dur < pd.ShortestS {
+			pd.ShortestS = dur
+		}
+		if pd.First == 0 || e.Start < pd.First {
+			pd.First = e.Start
+		}
+		if e.End > pd.Last {
+			pd.Last = e.End
+		}
+		if where {
+			for _, pt := range h.parts {
+				ds := dayStats[pt.date]
 				if ds == nil {
-					ds = &PlaceStint{From: date, To: date}
-					dayStats[date] = ds
-					dayPlaces[date] = map[string]int64{}
+					ds = &PlaceStint{From: pt.date, To: pt.date}
+					dayStats[pt.date] = ds
+					dayPlaces[pt.date] = map[string]int64{}
 				}
 				ds.Visits++
-				ds.DurationS += dur
-				dayPlaces[date][name] += dur
+				ds.DurationS += pt.dur
+				dayPlaces[pt.date][name] += pt.dur
 			}
-			if q.country != "" && addr.City != "" {
-				c := cities[addr.City]
-				if c == nil {
-					c = &PlaceSpot{Name: addr.City, Kind: "city", Lat: e.Lat, Lon: e.Lon}
-					cities[addr.City] = c
-				}
-				c.Visits++
-				c.DurationS += dur
-			}
-			sp := spots[name]
-			if sp == nil {
-				sp = &PlaceSpot{Name: name, Kind: kind, Lat: e.Lat, Lon: e.Lon}
-				spots[name] = sp
-			}
-			sp.Visits++
-			sp.DurationS += dur
-			// Time there by weekday and hour, in the zone the days are kept in.
-			for t := e.Start; t < e.End; {
-				lt := time.Unix(t, 0).In(loc)
-				next := lt.Truncate(time.Hour).Add(time.Hour).Unix()
-				if next > e.End {
-					next = e.End
-				}
-				pd.Heat[(int(lt.Weekday())+6)%7][lt.Hour()] += next - t
-				t = next
-			}
-			wd := &pd.Weekday[(int(time.Unix(e.Start, 0).In(loc).Weekday())+6)%7]
-			wd.Visits++
-			wd.DurationS += dur
-			all = append(all, PlaceVisit{Date: date, Start: e.Start, End: e.End, DurationS: dur, Place: name, TZ: e.TZ, Note: e.Note})
 		}
+		if q.country != "" && addr.City != "" {
+			c := cities[addr.City]
+			if c == nil {
+				c = &PlaceSpot{Name: addr.City, Kind: "city", Lat: e.Lat, Lon: e.Lon}
+				cities[addr.City] = c
+			}
+			c.Visits++
+			c.DurationS += dur
+		}
+		sp := spots[name]
+		if sp == nil {
+			sp = &PlaceSpot{Name: name, Kind: kind, Lat: e.Lat, Lon: e.Lon}
+			spots[name] = sp
+		}
+		sp.Visits++
+		sp.DurationS += dur
+		// Time there by weekday and hour, in the zone the days are kept in.
+		for t := e.Start; t < e.End; {
+			lt := time.Unix(t, 0).In(loc)
+			next := lt.Truncate(time.Hour).Add(time.Hour).Unix()
+			if next > e.End {
+				next = e.End
+			}
+			pd.Heat[(int(lt.Weekday())+6)%7][lt.Hour()] += next - t
+			t = next
+		}
+		wd := &pd.Weekday[(int(time.Unix(e.Start, 0).In(loc).Weekday())+6)%7]
+		wd.Visits++
+		wd.DurationS += dur
+		all = append(all, PlaceVisit{Date: date, Start: e.Start, End: e.End, DurationS: dur, Place: name, TZ: e.TZ, Note: e.Note})
 	}
 	if pd.Visits == 0 {
 		pd.Granularity = "month"
@@ -285,7 +403,11 @@ func (s *Server) computePlace(u User, q placeQuery, from, to time.Time, openFrom
 		}
 	}
 	for _, v := range all {
-		k := key(time.Unix(v.Start, 0).In(loc))
+		bs := v.Start
+		if !openFrom && bs < from.Unix() {
+			bs = from.Unix() // a stay that began before the range counts in its first day
+		}
+		k := key(time.Unix(bs, 0).In(loc))
 		i, ok := idx[k]
 		if !ok { // a visit just past the span's edge
 			i = len(pd.Buckets)
