@@ -42,7 +42,7 @@ func NewServer(cfg *Config, st *Store, ha *HA, geo *Geocoder) http.Handler {
 	return newServer(cfg, st, ha, geo).handler()
 }
 
-func (s *Server) handler() http.Handler { return logRequests(s.mux) }
+func (s *Server) handler() http.Handler { return logRequests(s.guard(s.mux)) }
 
 func newServer(cfg *Config, st *Store, ha *HA, geo *Geocoder) *Server {
 	s := &Server{cfg: cfg, st: st, ha: ha, geo: geo, mux: http.NewServeMux(), exportCh: make(chan struct{}, 1), jobs: map[string]*importJob{}}
@@ -54,7 +54,7 @@ func newServer(cfg *Config, st *Store, ha *HA, geo *Geocoder) *Server {
 	if dir := os.Getenv("WEB_DIR"); dir != "" {
 		static = os.DirFS(dir)
 	}
-	fileServer := http.FileServer(http.FS(static))
+	fileServer := http.FileServer(http.FS(staticFS{static}))
 	s.mux.Handle("GET /", cacheStatic(fileServer))
 	s.mux.HandleFunc("GET /api/config", s.handleConfig)
 	s.mux.HandleFunc("GET /api/sources", s.handleSources)
@@ -69,6 +69,8 @@ func newServer(cfg *Config, st *Store, ha *HA, geo *Geocoder) *Server {
 	s.mux.HandleFunc("POST /api/import", s.handleImport)
 	s.mux.HandleFunc("GET /api/imports", s.handleImports)
 	s.mux.HandleFunc("GET /api/export.geojson", s.handleExport)
+	s.mux.HandleFunc("GET /api/sensors", s.handleSensors)
+	s.mux.HandleFunc("GET /api/sensors/log.json", s.handleSensorLog)
 	s.mux.HandleFunc("GET /api/export.gpx", s.handleExportGPX)
 	s.mux.HandleFunc("GET /api/export/daily.zip", s.handleExportDaily)
 	s.mux.HandleFunc("GET /api/backup.zip", s.handleBackup)
@@ -179,9 +181,15 @@ func writeJSON(w http.ResponseWriter, v any) {
 }
 
 func httpErr(w http.ResponseWriter, code int, err error) {
+	msg := err.Error()
+	if code == 500 {
+		// Database and other internal errors are for the log, not for a toast in the page.
+		log.Printf("internal error: %v", err)
+		msg = "something went wrong on the server; the add-on log has the details"
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+	json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 // loc picks the request's time zone: ?tz=, then HA's, then the server's.
@@ -231,11 +239,30 @@ func (s *Server) handleSources(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
+	// Deleting a source cannot be undone: administrators only.
+	if !s.viewer(r).IsAdmin {
+		httpErr(w, 403, fmt.Errorf("only administrators can delete imported data"))
+		return
+	}
 	// Repeat ?source= to remove a whole batch of files at once.
 	srcs := r.URL.Query()["source"]
 	if len(srcs) == 0 || srcs[0] == "" {
 		httpErr(w, 400, fmt.Errorf("source required"))
 		return
+	}
+	live := r.URL.Query().Get("live") == "1"
+	for _, src := range srcs {
+		// Home Assistant's own recording is a person's whole history, and goes on being written: it is not
+		// removed by accident with the imports. ?live=1 says it is meant (points can also be deleted, with
+		// undo, in the point editor).
+		if !live && (strings.HasPrefix(src, "person.") || strings.HasPrefix(src, "device_tracker.")) {
+			httpErr(w, 400, fmt.Errorf("%s is live Home Assistant recording; add live=1 to really delete all of it", src))
+			return
+		}
+		if !s.st.SourceExists(src) {
+			httpErr(w, 404, fmt.Errorf("no such source: %s", src))
+			return
+		}
 	}
 	var n int64
 	for _, src := range srcs {
@@ -246,6 +273,7 @@ func (s *Server) handleDeleteSource(w http.ResponseWriter, r *http.Request) {
 		}
 		n += k
 	}
+	s.changed()
 	writeJSON(w, map[string]int64{"deleted": n})
 }
 
@@ -275,20 +303,31 @@ func (s *Server) handleZones(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAddPlace(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Name   string  `json:"name"`
-		Lat    float64 `json:"lat"`
-		Lon    float64 `json:"lon"`
-		Radius float64 `json:"radius"`
-		Group  string  `json:"group"`
+		Name   string   `json:"name"`
+		Lat    *float64 `json:"lat"`
+		Lon    *float64 `json:"lon"`
+		Radius float64  `json:"radius"`
+		Group  string   `json:"group"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || strings.TrimSpace(in.Name) == "" {
+	if !decodeJSON(w, r, &in, 0) {
+		return
+	}
+	if strings.TrimSpace(in.Name) == "" || in.Lat == nil || in.Lon == nil {
 		httpErr(w, 400, fmt.Errorf("name, lat, lon required"))
 		return
 	}
-	if in.Radius <= 0 {
+	if !validLatLon(*in.Lat, *in.Lon) {
+		httpErr(w, 400, fmt.Errorf("lat must be between -90 and 90 and lon between -180 and 180"))
+		return
+	}
+	if in.Radius == 0 {
 		in.Radius = 75
 	}
-	id, err := s.st.AddPlaceIn(strings.TrimSpace(in.Name), in.Lat, in.Lon, in.Radius, "user", s.st.CleanGroup(in.Group))
+	if !(in.Radius >= 10 && in.Radius <= 5000) {
+		httpErr(w, 400, fmt.Errorf("radius must be between 10 and 5000 m"))
+		return
+	}
+	id, err := s.st.AddPlaceIn(strings.TrimSpace(in.Name), *in.Lat, *in.Lon, in.Radius, "user", s.st.CleanGroup(in.Group))
 	if err != nil {
 		httpErr(w, 500, err)
 		return
@@ -302,14 +341,24 @@ func placeID(r *http.Request) (int64, error) {
 }
 
 func (s *Server) handleRenamePlace(w http.ResponseWriter, r *http.Request) {
-	id, err := placeID(r)
+	id, ok := pathID(w, r, "place:")
+	if !ok {
+		return
+	}
 	var in struct {
 		Name   string   `json:"name"`
 		Radius *float64 `json:"radius"`
 		Group  *string  `json:"group"`
 	}
-	if err != nil || json.NewDecoder(r.Body).Decode(&in) != nil || (strings.TrimSpace(in.Name) == "" && in.Radius == nil && in.Group == nil) {
-		httpErr(w, 400, fmt.Errorf("bad request"))
+	if !decodeJSON(w, r, &in, 0) {
+		return
+	}
+	if strings.TrimSpace(in.Name) == "" && in.Radius == nil && in.Group == nil {
+		httpErr(w, 400, fmt.Errorf("give a name, radius or group"))
+		return
+	}
+	if !s.st.PlaceExists(id) {
+		httpErr(w, 404, fmt.Errorf("no such place"))
 		return
 	}
 	if in.Radius != nil && (*in.Radius < 10 || *in.Radius > 5000) {
@@ -330,16 +379,20 @@ func (s *Server) handleRenamePlace(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeletePlace(w http.ResponseWriter, r *http.Request) {
-	id, err := placeID(r)
-	if err != nil {
-		httpErr(w, 400, err)
+	id, ok := pathID(w, r, "place:")
+	if !ok {
 		return
 	}
-	if err := s.st.DeletePlace(id); err != nil {
+	found, err := s.st.DeletePlace(id)
+	if err != nil {
 		httpErr(w, 500, err)
 		return
 	}
-	s.rep.Kick()
+	if !found {
+		httpErr(w, 404, fmt.Errorf("no such place"))
+		return
+	}
+	s.changed()
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
@@ -354,20 +407,23 @@ func buildDayUntil(st *Store, sources []string, dayStart time.Time, loc *time.Lo
 	if at.Unix()+1 < until {
 		until = at.Unix() + 1
 	}
+	// The day's fixes, judged by the stray filter with the fixes around the day in view, and the last
+	// believable fix before it (dayread.go).
+	raw, before := st.dayPoints(sources, dayStart.Unix(), until, cfg.MaxAccuracyM)
 	var pts []Point
 	var lastTS int64 = -1
-	st.Points(sources, dayStart.Unix(), until, func(p Point) {
+	for _, p := range raw {
 		// Two sources of one person (HA + an import) can report the same second.
 		if p.TS == lastTS {
-			return
+			continue
 		}
 		lastTS = p.TS
 		pts = append(pts, p)
-	})
+	}
 	var seed *Point
 	if sources != nil {
 		// Only seed from the previous day; older than that is a guess.
-		if p, _ := st.PointBefore(sources, dayStart.Unix()); p != nil && dayStart.Unix()-p.TS < 36*3600 {
+		if p := before; p != nil && dayStart.Unix()-p.TS < 36*3600 {
 			seed = p
 		}
 	}
@@ -485,6 +541,9 @@ func (c CalDay) heat(known bool) int {
 	return 5
 }
 
+// jitterKeep: how many fixes per drawn fix /api/points holds for the jitter pass on a long range.
+const jitterKeep = 2
+
 // handlePoints streams a (downsampled) track for an arbitrary range:
 // [[ts,lat,lon],...]. Output is capped at ?max= points (default 20000).
 func (s *Server) handlePoints(w http.ResponseWriter, r *http.Request) {
@@ -503,7 +562,7 @@ func (s *Server) handlePoints(w http.ResponseWriter, r *http.Request) {
 	var total int
 	sources := s.sources(r)
 	cq, cargs := sourceFilter(`SELECT COUNT(*) FROM points WHERE ts >= ? AND ts < ?`, []any{from, to}, sources)
-	s.st.db.QueryRow(cq, cargs...).Scan(&total)
+	s.st.rdb.QueryRow(cq, cargs...).Scan(&total)
 	stride := 1
 	if total > maxPts {
 		stride = (total + maxPts - 1) / maxPts
@@ -517,30 +576,82 @@ func (s *Server) handlePoints(w http.ResponseWriter, r *http.Request) {
 	if withIDs {
 		read = s.st.PointsRaw // the edit tool shows every point, strays too, so they can be deleted
 	}
-	err := read(sources, from, to, func(p Point) {
+	var heldNames []string // the place that holds each fix of the filtered list, when it does
+	row := func(p Point, held string) {
+		if withIDs {
+			fmt.Fprintf(bw, "[%d,%.6f,%.6f,%d]", p.TS, p.Lat, p.Lon, p.ID)
+			return
+		}
+		// The map gets what a click on a dot shows: id (for the rest), accuracy, and the place holding it.
+		acc := "null"
+		if p.Acc != nil {
+			acc = strconv.FormatFloat(*p.Acc, 'f', 1, 64)
+		}
+		hj, _ := json.Marshal(held)
+		fmt.Fprintf(bw, "[%d,%.6f,%.6f,%d,%s,%s]", p.TS, p.Lat, p.Lon, p.ID, acc, hj)
+	}
+	emit := func(p Point) {
 		last = p
 		if i%stride == 0 {
 			if !first {
 				bw.WriteByte(',')
 			}
 			first = false
-			if withIDs {
-				fmt.Fprintf(bw, "[%d,%.6f,%.6f,%d]", p.TS, p.Lat, p.Lon, p.ID)
-			} else {
-				fmt.Fprintf(bw, "[%d,%.6f,%.6f]", p.TS, p.Lat, p.Lon)
-			}
+			row(p, "")
 		}
 		i++
-	})
+	}
+	lastHeld := ""
+	var err error
+	if !withIDs && glitchOn.Load() {
+		// The map shows a place's visit without the jitter around it; see noise.go. That needs the fixes in
+		// hand, so a long range is thinned while it is read: at most jitterKeep times what is drawn is ever
+		// held, whatever the range (a year of 30-second fixes used to be a third of a gigabyte).
+		var all []Point
+		keep := 1
+		if limit := maxPts * jitterKeep; total > limit {
+			keep = (total + limit - 1) / limit
+		}
+		n := 0
+		var tail Point
+		err = read(sources, from, to, func(p Point) {
+			if n%keep == 0 {
+				all = append(all, p)
+			}
+			n++
+			tail = p
+		})
+		if n > 0 && (n-1)%keep != 0 {
+			all = append(all, tail) // the newest fix is always drawn
+		}
+		all, heldNames = zoneJitter(all, s.allZones())
+		stride = 1
+		if len(all) > maxPts {
+			stride = (len(all) + maxPts - 1) / maxPts
+		}
+		for n, p := range all {
+			held := ""
+			if heldNames != nil {
+				held = heldNames[n]
+			}
+			last, lastHeld = p, held
+			if i%stride == 0 {
+				if !first {
+					bw.WriteByte(',')
+				}
+				first = false
+				row(p, held)
+			}
+			i++
+		}
+	} else {
+		err = read(sources, from, to, emit)
+	}
 	if i > 0 && (i-1)%stride != 0 { // always include the final fix
 		if !first {
 			bw.WriteByte(',')
 		}
-		if withIDs {
-			fmt.Fprintf(bw, "[%d,%.6f,%.6f,%d]", last.TS, last.Lat, last.Lon, last.ID)
-		} else {
-			fmt.Fprintf(bw, "[%d,%.6f,%.6f]", last.TS, last.Lat, last.Lon)
-		}
+		row(last, lastHeld)
 	}
 	bw.WriteString("]")
 	bw.Flush()
@@ -607,7 +718,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.importFileWith(tmp.Name(), name, q.Get("user"), q.Get("source"), opt)
 	if err != nil {
-		httpErr(w, 400, err)
+		jsonErr(w, 400, err.Error(), map[string]any{"no_retry": importNoRetry(err)})
 		return
 	}
 	writeJSON(w, res)
@@ -654,20 +765,12 @@ func (s *Server) importFileWith(path, name, userID, source string, opt ImportOpt
 		}
 		uid = id
 	}
+	explicitSource := source != ""
 	if source == "" {
 		source = "import:" + base
-		// Keep sources unique per file even when names repeat.
-		if infos, _ := s.st.Sources(); infos != nil {
-			for n, taken := 2, true; taken; n++ {
-				taken = false
-				for _, si := range infos {
-					if si.Source == source {
-						taken = true
-						source = fmt.Sprintf("import:%s (%d)", base, n)
-						break
-					}
-				}
-			}
+		// Keep sources unique per file even when names repeat (index lookups, not a count of every point).
+		for n := 2; s.st.SourceExists(source); n++ {
+			source = fmt.Sprintf("import:%s (%d)", base, n)
 		}
 	}
 	if isBackupZip(path) {
@@ -680,13 +783,27 @@ func (s *Server) importFileWith(path, name, userID, source string, opt ImportOpt
 		return importResponse{ImportResult: res, Source: "backup", Name: name}, nil
 	}
 	start := time.Now()
+	// The same fix is never stored twice for one person: what they already have (an earlier import of the
+	// same file, live recording) is skipped and counted as a duplicate. Without a person, the imports that
+	// belong to nobody are what a repeat is checked against.
+	opt.Dedupe = s.dedupeSources(uid, source)
+	// A canceled import removes what it stored, and only that: rows above this id in its source.
+	before := s.st.MaxPointID()
 	res, err := ImportFileWith(s.st, path, name, source, opt)
 	if err == nil && opt.Cancel != nil && opt.Cancel.Load() {
 		err = errImportCanceled // asked to stop just as it finished
 	}
+	if err == nil && res.Points == 0 && res.Duplicates == 0 && res.Places == 0 {
+		// Nothing in the file was a position (or a usable one): say so, rather than "0 new points".
+		if res.Seen == 0 {
+			err = errNoPositions
+		} else if !explicitSource {
+			err = errNoUsablePositions // a new source can only end up empty when no fix was valid
+		}
+	}
 	if err != nil {
 		if errors.Is(err, errImportCanceled) {
-			s.st.DeleteSource(source) // batches already stored go too: a canceled import leaves nothing
+			s.st.DeleteSourceSince(source, before) // batches already stored go too: a canceled import leaves nothing
 			s.changed()
 		}
 		return importResponse{}, err
@@ -722,32 +839,31 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	defer bw.Flush()
 	bw.WriteString(`{"type":"FeatureCollection","features":[`)
 	first := true
-	s.st.FullPoints(s.rangeSources(r), from, to, func(p Point) error {
+	sources := s.rangeSources(r)
+	s.st.FullPoints(sources, from, to, func(p Point) error {
 		if !first {
 			bw.WriteByte(',')
 		}
 		first = false
-		props := map[string]any{"timestamp": p.TS, "source": p.Source}
-		if p.Alt != nil {
-			props["altitude"] = *p.Alt
-		}
-		if p.Acc != nil {
-			props["accuracy"] = *p.Acc
-		}
-		if p.Speed != nil {
-			props["velocity"] = *p.Speed
-		}
-		if p.Batt != nil {
-			props["battery"] = *p.Batt
-		}
-		b, _ := json.Marshal(props)
-		fmt.Fprintf(bw, `{"type":"Feature","geometry":{"type":"Point","coordinates":[%.7f,%.7f]},"properties":%s}`, p.Lon, p.Lat, b)
+		bw.Write(pointFeature(p))
 		return nil
 	})
-	bw.WriteString("]}")
+	bw.WriteString("]")
+	// What the phones reported besides positions (speed, activity), for the people in the export: a foreign
+	// member, which GeoJSON readers (Moonpebble's own importer too) skip.
+	if q.Get("sensors") != "0" {
+		bw.WriteString(`,"moonpebble_sensor_log":`)
+		writeSensorLog(bw, s.st, personSources(sources), from, to)
+	}
+	bw.WriteString("}")
 }
 
 func (s *Server) handleBackfill(w http.ResponseWriter, r *http.Request) {
+	// Part of the Home Assistant settings, which only administrators can change.
+	if !s.viewer(r).IsAdmin {
+		httpErr(w, 403, fmt.Errorf("only administrators can import Home Assistant's history"))
+		return
+	}
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
 	if days <= 0 || days > 3650 {
 		days = 10
@@ -755,6 +871,9 @@ func (s *Server) handleBackfill(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 	n, err := s.ha.Backfill(ctx, days)
+	if n > 0 {
+		s.changed() // past days, the cached ones, have new points
+	}
 	if err != nil {
 		httpErr(w, 502, err)
 		return
@@ -762,24 +881,15 @@ func (s *Server) handleBackfill(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]int64{"points": n})
 }
 
-// userParam is the ?user= person, if any.
-func (s *Server) userParam(r *http.Request) *User {
-	id, err := strconv.ParseInt(r.URL.Query().Get("user"), 10, 64)
-	if err != nil {
-		return nil
-	}
-	u, err := s.st.User(id)
-	if err != nil {
-		return nil
-	}
-	return u
-}
+// userParam is the ?user= person, if any (resolved once per request, see guard).
+func (s *Server) userParam(r *http.Request) *User { return s.requestUser(r) }
 
-// changed: history differs now (import, edit, review, place). Cached days
-// and Home Assistant's view are refreshed.
+// changed: history differs now (import, edit, review, place, person, source). Cached days, stats, trips
+// and Home Assistant's view are refreshed, whether or not Home Assistant is connected.
 func (s *Server) changed() {
 	invalidateHistory()
-	s.rep.HistoryChanged()
+	s.st.forgetSources()
+	s.rep.HistoryChanged() // nil-safe; with a reporter it also refreshes Home Assistant's entities
 }
 
 // handleHAPreview returns the entities Home Assistant would get right now, in
@@ -839,4 +949,52 @@ func (s *Server) handleHADashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]string{"path": path})
+}
+
+var (
+	errNoPositions       = errors.New("no positions found in this file")
+	errNoUsablePositions = errors.New("no usable positions in this file (none had a valid time and place)")
+)
+
+// importNoRetry reports whether trying the same file again cannot help (the UI hides Retry for these).
+func importNoRetry(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return errors.Is(err, ErrUnsupported) || errors.Is(err, errNoPositions) || errors.Is(err, errNoUsablePositions) ||
+		strings.Contains(msg, "not supported") || strings.Contains(msg, "no location files") || strings.Contains(msg, "no such user") ||
+		strings.Contains(msg, "not a Moonpebble backup") || strings.Contains(msg, "too large to unpack")
+}
+
+// dedupeSources is what an import into source for person uid is checked against for fixes already stored.
+func (s *Server) dedupeSources(uid int64, source string) []string {
+	var out []string
+	if uid != 0 {
+		if u, err := s.st.User(uid); err == nil {
+			out = u.AllSources()
+		}
+	} else if infos, err := s.st.Sources(); err == nil {
+		owned := map[string]bool{}
+		if us, err := s.st.Users(); err == nil {
+			for _, u := range us {
+				for _, src := range u.AllSources() {
+					owned[src] = true
+				}
+			}
+		}
+		for _, si := range infos {
+			if !owned[si.Source] && strings.HasPrefix(si.Source, "import:") {
+				out = append(out, si.Source)
+			}
+		}
+	}
+	// Never the target itself: its own repeats are the (source, second) rule's job.
+	for i := 0; i < len(out); i++ {
+		if out[i] == source {
+			out = append(out[:i], out[i+1:]...)
+			i--
+		}
+	}
+	return out
 }

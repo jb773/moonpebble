@@ -10,8 +10,12 @@ import { makeMap } from "./app.js"
 const W = 560, H = 280
 const pictures = new Map() // key -> data URL ("" when it could not be made)
 let host = null, shared = null, queue = Promise.resolve()
+// Bumped when the pages that asked for pictures are left: jobs still queued from before then are dropped
+// instead of building the hidden map again behind the page the user is on now.
+let gen = 0
 
 export function releaseThumbs() {
+  gen++
   shared?.then((m) => m.map.remove()).catch(() => {})
   shared = null
   host?.remove()
@@ -47,8 +51,9 @@ const settled = (map) => new Promise((res) => {
   map.triggerRepaint()
 })
 
-async function draw(pts) {
+async function draw(pts, g) {
   const { map } = await ensure()
+  if (g !== gen) return ""
   const lats = pts.map((p) => p[0]), lons = pts.map((p) => p[1])
   map.getSource("r").setData({
     type: "FeatureCollection",
@@ -59,7 +64,7 @@ async function draw(pts) {
     ],
   })
   map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]], { padding: 34, maxZoom: 13, duration: 0 })
-  if (!(await settled(map))) return ""
+  if (!(await settled(map)) || g !== gen) return ""
   return map.getCanvas().toDataURL("image/jpeg", 0.8)
 }
 
@@ -67,10 +72,12 @@ async function draw(pts) {
 export function tripPicture(key, pts) {
   const k = `${S.style}|${S.settings?.color || ""}|${key}`
   if (pictures.has(k)) return Promise.resolve(pictures.get(k))
+  const g = gen
   const job = queue.then(async () => {
     if (pictures.has(k)) return pictures.get(k)
+    if (g !== gen) return "" // asked for by a page that has since been left
     let url = ""
-    try { url = pts.length > 1 ? await draw(pts) : "" } catch { url = "" }
+    try { url = pts.length > 1 ? await draw(pts, g) : "" } catch { url = "" }
     if (url) pictures.set(k, url) // a failure is tried again the next time the page opens
     return url
   })

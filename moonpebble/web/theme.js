@@ -21,10 +21,13 @@ export function themeMode() {
  * script has run, and it is never read as a choice again.
  */
 export function migrateLegacyTheme() {
-  if (store.get("themeMode", null) !== null || localStorage.getItem("bc.themeMigrated")) return
-  const old = localStorage.getItem("bc.theme")
-  store.set("themeMode", old === DARK ? "dark" : old === LIGHT ? "light" : "auto")
-  localStorage.setItem("bc.themeMigrated", "1")
+  // Storage may be blocked (private modes, policies): the page must still start.
+  try {
+    if (store.get("themeMode", null) !== null || localStorage.getItem("bc.themeMigrated")) return
+    const old = localStorage.getItem("bc.theme")
+    store.set("themeMode", old === DARK ? "dark" : old === LIGHT ? "light" : "auto")
+    localStorage.setItem("bc.themeMigrated", "1")
+  } catch {}
 }
 migrateLegacyTheme()
 
@@ -89,7 +92,7 @@ let listeners = []
 export function applyThemeNow() {
   const { theme } = resolveTheme()
   const root = document.documentElement
-  localStorage.setItem("bc.theme", theme) // read before first paint next time
+  try { localStorage.setItem("bc.theme", theme) } catch {} // read before first paint next time
   if (root.dataset.theme === theme) return false
   root.dataset.theme = theme
   listeners.forEach((fn) => fn(theme))

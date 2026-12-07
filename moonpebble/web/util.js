@@ -12,13 +12,25 @@ export async function api(path, opts = {}) {
   }
   const r = await fetch(path, opts)
   const body = await r.json().catch(() => ({}))
-  if (!r.ok) throw new Error(body.error || r.statusText)
+  if (!r.ok) {
+    if (r.status === 401) throw new Error("Your session has expired. Reload the page.")
+    throw new Error(body.error || r.statusText || `The server answered ${r.status}`)
+  }
   return body
 }
 
+/** Runs an action and shows a toast instead of failing silently when it throws. Resolves to its result, or undefined. */
+export async function attempt(fn, what = "That didn't work") {
+  try { return await fn() } catch (err) { toast(`${what}: ${err?.message || err}`, "error"); return undefined }
+}
+
+/** A whole number with thousands separators: 102411 → "102,411". */
+export const num = (n) => Math.round(Number(n) || 0).toLocaleString()
+
 export const store = {
   get: (k, d) => { try { const v = localStorage.getItem("bc." + k); return v === null ? d : JSON.parse(v) } catch { return d } },
-  set: (k, v) => localStorage.setItem("bc." + k, JSON.stringify(v)),
+  // Storage can be blocked (private modes, policies) or full: the app keeps working without it.
+  set: (k, v) => { try { localStorage.setItem("bc." + k, JSON.stringify(v)) } catch {} },
 }
 
 // Flash messages, bottom-right like Dawarich's. An action adds a button
@@ -28,16 +40,21 @@ export function toast(msg, kind = "info", action) {
   if (!stack) {
     stack = document.createElement("div")
     stack.id = "flash-stack"
+    stack.setAttribute("aria-live", "polite")
+    stack.setAttribute("role", "status")
     document.body.appendChild(stack)
   }
   const t = document.createElement("div")
   t.className = `flash flash--${kind}`
+  if (kind === "error") t.setAttribute("role", "alert")
   t.innerHTML = `${icon(kind === "error" ? "circle-alert" : kind === "success" ? "check" : "info", "w-4")}<span>${esc(msg)}</span>${action ? `<button type="button" class="flash__action">${esc(action.label)}</button>` : ""}`
   if (action) t.querySelector(".flash__action").onclick = () => { t.remove(); action.fn() }
   stack.appendChild(t)
-  const life = action ? 8000 : 3800
-  setTimeout(() => t.classList.add("flash--out"), life)
-  setTimeout(() => t.remove(), life + 400)
+  const life = action ? 8000 : kind === "error" ? 6000 : 3800
+  // A toast stays while it is hovered or focused (its Undo button must not vanish under the pointer).
+  const held = () => t.matches(":hover, :focus-within")
+  const fade = () => { if (held()) return setTimeout(fade, 1000); t.classList.add("flash--out"); setTimeout(() => t.remove(), 400) }
+  setTimeout(fade, life)
 }
 
 // ---------------------------------------------------------------- state
@@ -221,7 +238,7 @@ export function durShort(sec) {
   if (d && h) return `${d}d ${h}h`
   if (d) return `${d}d`
   if (h) return `${h}h ${m}m`
-  return `${m}m`
+  return sec > 0 && m === 0 ? "<1m" : `${m}m`
 }
 // Chosen in this browser, else what the server works out (Home Assistant's units, or the time zone), else the language.
 export const unit = () => S.unit || S.cfg?.distance_unit || (/^en-US/i.test(navigator.language || "") ? "mi" : "km")
@@ -235,7 +252,7 @@ export const lenToM = (v) => (isMi() ? v / 3.28084 : v)
 export function dist(m) {
   const mi = unit() === "mi"
   const v = mi ? m / 1609.344 : m / 1000
-  return `${v.toFixed(v >= 100 ? 0 : 1)} ${mi ? "mi" : "km"}`
+  return `${v >= 100 ? Math.round(v).toLocaleString() : v.toFixed(1)} ${mi ? "mi" : "km"}`
 }
 export function len(m) {
   const ft = m * 3.28084
@@ -245,10 +262,34 @@ export function len(m) {
 export const altitude = (m) => `${lenFromM(m).toLocaleString()} ${lenUnit()}`
 export const speed = (kmh) => (unit() === "mi" ? `${(kmh / 1.609344).toFixed(0)} mph` : `${kmh.toFixed(0)} km/h`)
 export const toLocalInput = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
-export function dayBounds(ymd) {
-  const [y, m, d] = ymd.split("-").map(Number)
-  return [new Date(y, m - 1, d, 0, 0, 0), new Date(y, m - 1, d, 23, 59, 59)]
+/**
+ * The moment a wall-clock time happens in the display time zone (S.tz), as a Date. Days are cut in that
+ * zone everywhere (the server's days, labels, the calendar), so period bounds must be too, not in the
+ * browser's own zone. A time that doesn't exist (the hour skipped by DST) lands just after the gap.
+ */
+export function zonedDate(y, m, d, hh = 0, mm = 0, ss = 0) {
+  const tz = S.tz
+  if (!tz) return new Date(y, m - 1, d, hh, mm, ss)
+  const guess = Date.UTC(y, m - 1, d, hh, mm, ss)
+  const off1 = zoneOffsetMin(tz, guess)
+  if (off1 === null) return new Date(y, m - 1, d, hh, mm, ss)
+  let t = guess - off1 * 60000
+  const off2 = zoneOffsetMin(tz, t)
+  if (off2 !== null && off2 !== off1) {
+    const t2 = guess - off2 * 60000
+    // Use whichever reading round-trips; in a DST gap neither does, so take the later one.
+    t = zoneOffsetMin(tz, t2) === off2 ? t2 : Math.max(t, t2)
+  }
+  return new Date(t)
 }
+/** Midnight at the start of a calendar day (YYYY-MM-DD) in the display time zone. */
+export const zonedMidnight = (ymd) => { const [y, m, d] = ymd.split("-").map(Number); return zonedDate(y, m, d) }
+/** [start, end] of a calendar day in the display time zone: midnight to one second before the next midnight (23 or 25 h on DST days). */
+export function dayBounds(ymd) {
+  return [zonedMidnight(ymd), new Date(zonedMidnight(addDays(ymd, 1)).getTime() - 1000)]
+}
+/** "HH:MM" of a moment, in the display time zone (for time inputs). */
+export const hmInput = (d) => { const m = minutesOfDay(d.getTime() / 1000); return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}` }
 export const pretty = (s) => s.replace(/^(person|device_tracker)\./, "").replace(/^import:/, "").replace(/_/g, " ")
 
 export function avatar(u, cls = "") {
@@ -264,6 +305,30 @@ export function haversine(a, b) {
   const dLat = (b[1] - a[1]) * r, dLon = (b[2] - a[2]) * r
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[1] * r) * Math.cos(b[1] * r) * Math.sin(dLon / 2) ** 2
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)))
+}
+
+/**
+ * The speed (km/h) arriving at points[i] ([ts, lat, lon, …], in time order). Recorders often repeat a fix
+ * (the same position again 30 s later), and measuring from that repeat to the next real move divides the
+ * distance by a fraction of the time it took: speeds came out 2–3 times too high. So the step is measured
+ * from the first fix of a run at the same position, and over at least `minSec` seconds. 0 when unknown
+ * (a gap over `maxGap` seconds, or no earlier fix).
+ */
+export function pointSpeed(points, i, { minSec = 20, maxGap = 600 } = {}) {
+  const b = points[i]
+  if (!b || i < 1) return 0
+  let k = i - 1
+  // back over repeats of the previous position
+  while (k > 0 && points[k - 1][1] === points[k][1] && points[k - 1][2] === points[k][2] && points[k][0] - points[k - 1][0] <= maxGap) k--
+  // and far enough back that one or two seconds of jitter don't make a speed
+  while (k > 0 && b[0] - points[k][0] < minSec && b[0] - points[k - 1][0] <= maxGap) k--
+  const a = points[k]
+  const dt = b[0] - a[0]
+  if (dt <= 0 || dt > maxGap) return 0
+  // the path walked, not the straight line, when the window spans several fixes
+  let m = 0
+  for (let j = k + 1; j <= i; j++) m += haversine(points[j - 1], points[j])
+  return (m / dt) * 3.6
 }
 
 // ---------------------------------------------------------------- transport modes
@@ -288,19 +353,21 @@ export function modeColor(m) {
   return getComputedStyle(document.documentElement).getPropertyValue(`--mode-${MODES[m] ? m : "unknown"}`).trim() || "#888"
 }
 
-const monthName = new Intl.DateTimeFormat(undefined, { month: "long" })
+// Trips are grouped by the date they start in the display zone (S.tz), as the timeline cuts days, not the browser's.
+const monthName = new Intl.DateTimeFormat(undefined, { month: "long", timeZone: "UTC" })
 /** Trips (newest first) under their year, and by default under each month of it: the month a trip started in. */
 export function groupTrips(trips, by) {
   const sorted = [...trips].sort((x, y) => y.start - x.start)
   if (by === "all") return [{ trips: sorted }]
   const years = []
   for (const t of sorted) {
-    const d = new Date(t.start * 1000)
+    const ymd = ymdOf(new Date(t.start * 1000))
+    const year = +ymd.slice(0, 4), month = +ymd.slice(5, 7) - 1
     let y = years.at(-1)
-    if (!y || y.year !== d.getFullYear()) years.push((y = { year: d.getFullYear(), title: String(d.getFullYear()), trips: [], months: [] }))
+    if (!y || y.year !== year) years.push((y = { year, title: String(year), trips: [], months: [] }))
     y.trips.push(t)
     let m = y.months.at(-1)
-    if (!m || m.month !== d.getMonth()) y.months.push((m = { month: d.getMonth(), title: monthName.format(d), trips: [] }))
+    if (!m || m.month !== month) y.months.push((m = { month, title: monthName.format(new Date(Date.UTC(year, month, 15))), trips: [] }))
     m.trips.push(t)
   }
   return years

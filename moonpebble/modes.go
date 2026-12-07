@@ -28,7 +28,7 @@ const (
 	tGapResetS    = 300
 	tAccuracyMask = 100.0
 	tAccelMask    = 10.0
-	tSparseDT     = 30.0
+	tSparseDT     = 45.0 // was 30, which is exactly an import's usual interval and made most windows "sparse"
 	tMinSliver    = 30
 )
 
@@ -36,7 +36,7 @@ var inferredModes = []string{"stationary", "walking", "running", "cycling", "dri
 var hintOnlyModes = map[string]bool{"bus": true, "boat": true, "motorcycle": true}
 
 var modePriors = map[string]float64{
-	"stationary": 0, "walking": 0, "running": -0.3, "cycling": -0.3, "driving": 0,
+	"stationary": 0, "walking": 0, "running": -0.3, "cycling": -0.9, "driving": 0,
 	"train": -1.75, "flying": -2.5, "bus": -0.7, "boat": -1.5, "motorcycle": -1.0,
 }
 
@@ -88,6 +88,7 @@ type mrow struct {
 	hasPrev, hasBearing  bool
 	speed                float64
 	speedValid, hasSpeed bool
+	fromPhone            bool // the speed is the one the phone reported, not worked out from positions
 	bearingDelta         float64
 	hasDelta             bool
 }
@@ -118,13 +119,13 @@ func DetectSegments(pts []Point) []Segment {
 	if len(segs) == 0 {
 		return fallbackSegment(pts)
 	}
-	return fixPlausibility(rows, segs)
+	return vehicleContinuity(rows, fixPlausibility(rows, segs))
 }
 
 func prepRows(pts []Point) []mrow {
 	rows := make([]mrow, len(pts))
 	for i, p := range pts {
-		r := mrow{ts: p.TS, lat: p.Lat, lon: p.Lon, acc: p.Acc, alt: p.Alt, velocity: p.Speed, hint: p.Activity}
+		r := mrow{ts: p.TS, lat: p.Lat, lon: p.Lon, acc: p.Acc, alt: p.Alt, velocity: p.Speed, hint: hintOf(p.Activity)}
 		if i > 0 {
 			q := pts[i-1]
 			r.hasPrev = true
@@ -156,6 +157,14 @@ func prepRows(pts []Point) []mrow {
 	return rows
 }
 
+// hintOf is the phone's activity label, unless the user turned activity hints off.
+func hintOf(a string) string {
+	if curSpeedCfg().activityHint {
+		return a
+	}
+	return ""
+}
+
 func bearing(lat1, lon1, lat2, lon2 float64) float64 {
 	φ1, φ2 := lat1*math.Pi/180, lat2*math.Pi/180
 	dλ := (lon2 - lon1) * math.Pi / 180
@@ -167,32 +176,24 @@ func bearing(lat1, lon1, lat2, lon2 float64) float64 {
 // calibrateSpeeds detects stored speeds in km/h, mph or knots (Dawarich's
 // SpeedCalibrator) by comparing them with speeds derived from positions.
 func calibrateSpeeds(rows []mrow) {
-	var ratios []float64
-	for _, r := range rows {
-		if r.velocity == nil || *r.velocity <= 0 || !r.hasPrev || r.dt <= 0 || r.dt > tGapResetS {
-			continue
+	cfg := curSpeedCfg()
+	if cfg.source == speedDerived {
+		for i := range rows {
+			rows[i].velocity = nil
 		}
-		derived := r.dist / r.dt
-		if derived < 1 {
-			continue
-		}
-		ratios = append(ratios, *r.velocity/derived)
-	}
-	if len(ratios) < 20 {
 		return
 	}
-	sort.Float64s(ratios)
-	ratio := ratios[len(ratios)/2]
-	scale := 0.0
-	switch {
-	case ratio >= 1.7 && ratio < 2.09:
-		scale = 1 / 1.944
-	case ratio >= 2.09 && ratio < 2.5:
-		scale = 1 / 2.237
-	case ratio >= 3.0 && ratio < 4.3:
-		scale = 1 / 3.6
-	}
+	scale := cfg.storedScale // the user said what unit the stored speeds are in
 	if scale == 0 {
+		ratio, n := speedRatio(rows)
+		if n < 20 {
+			return
+		}
+		if _, sc, ok := unitForRatio(ratio); ok {
+			scale = sc
+		}
+	}
+	if scale == 0 || scale == 1 {
 		return
 	}
 	for i := range rows {
@@ -217,9 +218,12 @@ func resolveSpeed(r *mrow, prevValid *float64) {
 			return
 		}
 		stored = r.velocity
-		if *stored == 0 {
-			if _, ok := derivedSpeed(r); ok && r.dist > math.Max(ptrOr(r.acc, 0), 50) {
-				stored = nil // a zero contradicted by real movement
+		if curSpeedCfg().source != speedReported {
+			// A reported speed far below how fast the position really moved is stale or a phone's "no
+			// speed" zero (Home Assistant's Android app rounds to whole m/s and often says 0 or 1 while
+			// driving). A speed above it is left alone: the car may have slowed between the fixes.
+			if d, ok := derivedSpeed(r); ok && r.dist > math.Max(ptrOr(r.acc, 0), 50) && *stored < d/3 {
+				stored = nil
 			}
 		}
 	}
@@ -236,7 +240,7 @@ func resolveSpeed(r *mrow, prevValid *float64) {
 		return
 	}
 	if stored != nil {
-		r.speedValid = true
+		r.speedValid, r.fromPhone = true, true
 		return
 	}
 	if r.dt <= 0 {
@@ -298,8 +302,15 @@ func chainWindows(rows []mrow) []mwindow {
 	step := span / 2
 	var out []mwindow
 	left := 0
-	for ws := firstTS; ws <= max(lastTS-span, firstTS); ws += step {
+	lastWS := max(lastTS-span, firstTS)
+	for ws := firstTS; ws <= lastWS+step-1; ws += step {
+		// The last window ends at the last fix, so the end of a trip (often its fastest part, once the
+		// phone has woken up) is always scored, not lost to the step not dividing the chain evenly.
+		ws := min(ws, lastWS)
 		we := ws + span
+		if ws == lastWS {
+			we = lastTS + 1
+		}
 		for left < len(rows) && rows[left].ts < ws {
 			left++
 		}
@@ -592,15 +603,17 @@ func assemble(rows []mrow, ws []mwindow, modes []string) []Segment {
 		if len(seg) < 2 || seg[len(seg)-1].ts-seg[0].ts < tMinSliver {
 			continue
 		}
-		d, maxV := 0.0, 0.0
+		d := 0.0
+		pos := make([]Point, len(seg))
 		for i, row := range seg {
 			if i > 0 {
 				d += haversine(seg[i-1].lat, seg[i-1].lon, row.lat, row.lon)
 			}
-			if row.speedValid {
-				maxV = math.Max(maxV, row.speed*3.6)
-			}
+			pos[i] = Point{TS: row.ts, Lat: row.lat, Lon: row.lon}
 		}
+		// The top speed is one that was held: over two 30-second stretches in a row from the positions, or
+		// reported at two fixes in a row. One wrong fix or one odd reading is not a top speed.
+		maxV := math.Max(peakKmh(pos), sustainedReportedKmh(seg))
 		dur := float64(seg[len(seg)-1].ts - seg[0].ts)
 		segs = append(segs, Segment{Mode: r.mode, Start: seg[0].ts, End: seg[len(seg)-1].ts,
 			DistanceM: math.Round(d), AvgKmh: math.Round(d/dur*36) / 10, MaxKmh: math.Round(math.Max(maxV, d/dur*3.6)*10) / 10})
@@ -631,8 +644,8 @@ func fallbackSegment(pts []Point) []Segment {
 		}
 	}
 	for _, p := range pts {
-		if p.Activity != "" {
-			hints = append(hints, p.Activity)
+		if h := hintOf(p.Activity); h != "" {
+			hints = append(hints, h)
 		}
 	}
 	dur := float64(pts[len(pts)-1].TS - pts[0].TS)

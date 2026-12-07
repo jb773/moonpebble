@@ -16,14 +16,14 @@
 //
 // Nothing is hard-wired to entity ids: people are found by what the sensor
 // says it is, so renamed entities keep working.
-const VERSION = "0.4.1"
+const VERSION = "0.5.0"
 
 // ------------------------------------------------------------------ strings
 const STRINGS = {
   en: {
     history: "Show history", at_home: "At home", wifi: "Wi-Fi", no_wifi: "Not connected", charging: "Charging", from_home_short: "from home", coords: "Coordinates", from_home: "{d} from home", open_in: "Open in {app}", center: "Center on {name}", accuracy: "± {d}",
     distance: "Distance", visits: "Visits", trips: "Trips", moving: "Moving", month: "This month", points: "Points",
-    since: "since {time}", ago: "{t} ago", last_fix: "Last location {t}", no_location: "No location yet",
+    since: "since {time}", since_on: "since {when}", ago: "{t} ago", last_fix: "Last location {t}", no_location: "No location yet",
     open_timeline: "Open timeline", earlier: "{n} earlier", nothing: "Nothing recorded today yet.", no_route: "No route today yet",
     not_found: "{entity} was not found. Is the Moonpebble add-on running?", no_people: "No Moonpebble people found yet. Is the Moonpebble add-on running?",
     traveling: "Traveling", unknown_place: "Unknown place", home_n: "{n} home", away_n: "{n} away", now: "Now", live: "Live",
@@ -42,7 +42,7 @@ const STRINGS = {
   de: {
     at_home: "Zu Hause", wifi: "WLAN", no_wifi: "Nicht verbunden", charging: "Lädt", from_home_short: "von zu Hause", coords: "Koordinaten", from_home: "{d} von zu Hause", open_in: "In {app} öffnen", center: "Auf {name} zentrieren", accuracy: "± {d}",
     distance: "Strecke", visits: "Besuche", trips: "Fahrten", moving: "Unterwegs", month: "Dieser Monat", points: "Punkte",
-    since: "seit {time}", ago: "vor {t}", last_fix: "Letzter Standort {t}", no_location: "Noch kein Standort",
+    since: "seit {time}", since_on: "seit {when}", ago: "vor {t}", last_fix: "Letzter Standort {t}", no_location: "Noch kein Standort",
     open_timeline: "Zeitleiste öffnen", earlier: "{n} früher", nothing: "Heute noch nichts aufgezeichnet.", no_route: "Noch keine Route heute",
     not_found: "{entity} wurde nicht gefunden. Läuft das Moonpebble-Add-on?", no_people: "Noch keine Moonpebble-Personen gefunden. Läuft das Moonpebble-Add-on?",
     traveling: "Unterwegs", unknown_place: "Unbekannter Ort", home_n: "{n} zu Hause", away_n: "{n} unterwegs", now: "Jetzt", live: "Live",
@@ -61,7 +61,7 @@ const STRINGS = {
   fr: {
     at_home: "À la maison", wifi: "Wi-Fi", no_wifi: "Non connecté", charging: "En charge", from_home_short: "de la maison", coords: "Coordonnées", from_home: "À {d} de la maison", open_in: "Ouvrir dans {app}", center: "Centrer sur {name}", accuracy: "± {d}",
     distance: "Distance", visits: "Visites", trips: "Trajets", moving: "En déplacement", month: "Ce mois-ci", points: "Points",
-    since: "depuis {time}", ago: "il y a {t}", last_fix: "Dernière position {t}", no_location: "Pas encore de position",
+    since: "depuis {time}", since_on: "depuis {when}", ago: "il y a {t}", last_fix: "Dernière position {t}", no_location: "Pas encore de position",
     open_timeline: "Ouvrir la chronologie", earlier: "{n} plus tôt", nothing: "Rien d'enregistré aujourd'hui.", no_route: "Pas encore d'itinéraire aujourd'hui",
     not_found: "{entity} est introuvable. Le module Moonpebble est-il lancé ?", no_people: "Aucune personne Moonpebble trouvée. Le module Moonpebble est-il lancé ?",
     traveling: "En déplacement", unknown_place: "Lieu inconnu", home_n: "{n} à la maison", away_n: "{n} absent(s)", now: "Maintenant", live: "En direct",
@@ -80,7 +80,7 @@ const STRINGS = {
   es: {
     at_home: "En casa", wifi: "Wi-Fi", no_wifi: "Sin conexión", charging: "Cargando", from_home_short: "de casa", coords: "Coordenadas", from_home: "A {d} de casa", open_in: "Abrir en {app}", center: "Centrar en {name}", accuracy: "± {d}",
     distance: "Distancia", visits: "Visitas", trips: "Viajes", moving: "En movimiento", month: "Este mes", points: "Puntos",
-    since: "desde las {time}", ago: "hace {t}", last_fix: "Última ubicación {t}", no_location: "Aún sin ubicación",
+    since: "desde las {time}", since_on: "desde {when}", ago: "hace {t}", last_fix: "Última ubicación {t}", no_location: "Aún sin ubicación",
     open_timeline: "Abrir cronología", earlier: "{n} anteriores", nothing: "Aún no hay nada registrado hoy.", no_route: "Aún no hay ruta hoy",
     not_found: "No se encontró {entity}. ¿Está en marcha el complemento Moonpebble?", no_people: "Aún no hay personas de Moonpebble. ¿Está en marcha el complemento?",
     traveling: "De camino", unknown_place: "Lugar desconocido", home_n: "{n} en casa", away_n: "{n} fuera", now: "Ahora", live: "En vivo",
@@ -99,7 +99,7 @@ const STRINGS = {
   nl: {
     at_home: "Thuis", wifi: "Wifi", no_wifi: "Niet verbonden", charging: "Laadt op", from_home_short: "van huis", coords: "Coördinaten", from_home: "{d} van huis", open_in: "Openen in {app}", center: "Centreren op {name}", accuracy: "± {d}",
     distance: "Afstand", visits: "Bezoeken", trips: "Ritten", moving: "Onderweg", month: "Deze maand", points: "Punten",
-    since: "sinds {time}", ago: "{t} geleden", last_fix: "Laatste locatie {t}", no_location: "Nog geen locatie",
+    since: "sinds {time}", since_on: "sinds {when}", ago: "{t} geleden", last_fix: "Laatste locatie {t}", no_location: "Nog geen locatie",
     open_timeline: "Tijdlijn openen", earlier: "{n} eerder", nothing: "Vandaag nog niets vastgelegd.", no_route: "Vandaag nog geen route",
     not_found: "{entity} is niet gevonden. Draait de Moonpebble-add-on?", no_people: "Nog geen Moonpebble-personen gevonden. Draait de Moonpebble-add-on?",
     traveling: "Onderweg", unknown_place: "Onbekende plek", home_n: "{n} thuis", away_n: "{n} weg", now: "Nu", live: "Live",
@@ -198,6 +198,26 @@ function formats(hass) {
     rel,
     num: (v, d = 1) => new Intl.NumberFormat(lang, { maximumFractionDigits: d, minimumFractionDigits: 0 }).format(v),
   }
+}
+// "since 9:42 PM" today; "since yesterday 9:42 PM" or "since Tue 9:42 PM" within the week; a date beyond that.
+// A stay that began on an earlier day says so, rather than the midnight the day-by-day view cuts it at.
+function sinceText(t, f, ms) {
+  const tz = f.tz
+  const key = (d) => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(d)
+  const at = new Date(ms), now = new Date()
+  if (key(at) === key(now)) return t("since", { time: f.time.format(at) })
+  const days = Math.round((Date.parse(key(now)) - Date.parse(key(at))) / 86400000)
+  let when
+  if (days === 1) {
+    let y = "yesterday"
+    try { y = new Intl.RelativeTimeFormat(f.lang, { numeric: "auto" }).format(-1, "day") } catch {}
+    when = `${y} ${f.time.format(at)}`
+  } else if (days < 7) {
+    when = `${new Intl.DateTimeFormat(f.lang, { weekday: "short", timeZone: tz }).format(at)} ${f.time.format(at)}`
+  } else {
+    when = new Intl.DateTimeFormat(f.lang, { month: "short", day: "numeric", timeZone: tz }).format(at)
+  }
+  return t("since_on", { when })
 }
 const dur = (s) => {
   s = Math.max(0, Math.round(s))
@@ -324,7 +344,7 @@ function homeDistance(hass, pos, person) {
   if (!pos || home?.latitude == null) return null
   const m = meters(pos, { lat: +home.latitude, lon: +home.longitude })
   const ps = person ? hass.states[person] : null
-  if (ps?.state === "home") return { m, away: false }
+  if (ps && !["unknown", "unavailable"].includes(ps.state)) return { m, away: ps.state !== "home" }
   return { m, away: m - (pos.acc || 0) > (+home.radius || 100) }
 }
 const MAP_APPS = {
@@ -338,7 +358,7 @@ function whereOf(hass, p, t, f) {
   const a = p.a
   if (a.moving) return { icon: modeIcon(a.mode), color: modeColor(a.mode, p.dark), text: t(`m_${modeKey(a.mode)}`), strong: true, moving: true }
   if (a.place && a.place !== "Unknown") {
-    const since = a.place_since ? t("since", { time: f.time.format(new Date(a.place_since)) }) : ""
+    const since = a.place_since ? sinceText(t, f, new Date(a.place_since).getTime()) : ""
     return { icon: placeIcon(hass, a.place, a.place_kind), color: placeColor(hass, a.place, a.place_kind), text: a.place, since, strong: true }
   }
   return { icon: "mdi:map-marker-off", color: "var(--disabled-text-color, #9e9e9e)", text: p.lastSeenS != null ? t("last_fix", { t: ago(f, t, p.lastSeenS) }) : t("no_location") }
@@ -716,6 +736,14 @@ class MoonpebblePersonCard extends BcCard {
         },
         {
           type: "grid", name: "", schema: [
+            { name: "size", selector: { select: { mode: "dropdown", options: [{ value: "small", label: "Compact" }, { value: "medium", label: "Standard" }, { value: "large", label: "Large" }] } } },
+            { name: "show_since", selector: { boolean: {} } },
+            { name: "show_battery", selector: { boolean: {} } },
+            { name: "show_wifi", selector: { boolean: {} } },
+          ],
+        },
+        {
+          type: "grid", name: "", schema: [
             { name: "battery_entity", selector: { entity: {} } },
             { name: "wifi_entity", selector: { entity: {} } },
           ],
@@ -738,8 +766,8 @@ class MoonpebblePersonCard extends BcCard {
       ],
       computeLabel: (s) => ({
         entity: "Moonpebble timeline sensor", person: "Person (finds their Moonpebble sensor)", name: "Name", show_stats: "Numbers", show_day: "Day bar",
-        show_map: "Map", show_timeline: "Timeline", stats: "Numbers to show", map_height: "Map height", max_entries: "Timeline rows",
-        stale_hours: "Warn when there is no location for", tap_action: "Tap action (header)", show_location: "Address and coordinates", show_home_distance: "Distance from home",
+        show_map: "Map", show_timeline: "Timeline", stats: "Numbers to show", map_height: "Map height (px)", max_entries: "Timeline rows",
+        stale_hours: "Warn when there is no location for", tap_action: "Tap action (header)", show_location: "Address and coordinates", show_home_distance: "Home pill (at home, or how far)", size: "Card size", show_since: "Say since when", show_battery: "Battery chip", show_wifi: "Wi-Fi chip",
         battery_entity: "Battery % (optional)", wifi_entity: "Wi-Fi connection (optional)", picture: "Picture (optional)", address_entity: "Address from (optional)", map_link: "Open location in", entities: "Extra rows", map_focus: "Map shows", map_zoom: "Zoom when following",
       })[s.name],
       computeHelper: (s) => ({
@@ -757,7 +785,7 @@ class MoonpebblePersonCard extends BcCard {
     if (!c.entity && !c.person) throw new Error("Choose a person or a Moonpebble timeline sensor (sensor.moonpebble_<person>_timeline)")
     const rows = (Array.isArray(c.entities) ? c.entities : []).map((r) => (typeof r === "string" ? { entity: r } : r)).filter((r) => r && r.entity)
     return {
-      show_location: false, show_home_distance: true, show_stats: false, show_day: true, show_map: true, show_timeline: true, max_entries: 10, map_height: 220, stale_hours: 6,
+      show_location: false, show_home_distance: true, show_since: true, show_battery: true, show_wifi: true, size: "medium", show_stats: false, show_day: true, show_map: true, show_timeline: true, max_entries: 10, map_height: 220, stale_hours: 6,
       stats: ["distance", "visits", "trips", "moving"], map_focus: "route", map_zoom: 15, map_link: "google", ...c, rows,
     }
   }
@@ -775,37 +803,38 @@ class MoonpebblePersonCard extends BcCard {
   getGridOptions() { return { columns: 12, min_columns: 6, rows: "auto" } }
   get css() {
     return `
-    .head { display: flex; align-items: center; gap: 14px; padding: 16px 16px 10px; }
+    .head { display: flex; align-items: center; gap: 14px; padding: 16px 16px 10px; container: head / inline-size; }
     .head .avatar { width: 58px; height: 58px; font-size: 20px; }
     .head .avatar .badge { width: 22px; height: 22px; right: -5px; bottom: -5px; }
     .head[data-act] { cursor: pointer; }
     .who { flex: 1; min-width: 0; display: grid; gap: 2px; }
     .name { font-size: 1.1em; font-weight: 500; color: var(--primary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .side { display: grid; gap: 6px; justify-items: end; flex: none; }
-    .hpill { display: flex; align-items: center; gap: 8px; padding: 6px 14px 6px 10px; border-radius: 18px; color: var(--c, var(--primary-text-color)); cursor: pointer;
-      background: rgba(var(--rgb-primary-color, 3, 169, 244), .12); background: color-mix(in srgb, var(--c) 14%, transparent); }
-    .hpill:hover { background: color-mix(in srgb, var(--c) 22%, transparent); }
-    .hpill > ha-icon { --mdc-icon-size: 22px; display: flex; flex: none; }
-    .hpill .ht { display: grid; line-height: 1.15; min-width: 0; }
-    .hpill .hv { font-size: 1em; font-weight: 600; color: var(--primary-text-color); white-space: nowrap; font-variant-numeric: tabular-nums; }
-    .hpill.away .hv { font-size: 1.2em; }
-    .hpill .hl { font-size: .66em; color: var(--secondary-text-color); text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; }
-    .vitals { display: grid; margin: 2px 16px 10px; border-radius: 14px; background: var(--secondary-background-color, rgba(127,127,127,.1)); overflow: hidden; }
-    .vit { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px 12px; position: relative; color: var(--c, var(--primary-text-color)); }
-    .vit + .vit::before { content: ""; position: absolute; left: 0; top: 22%; bottom: 22%; width: 1px; background: var(--divider-color); }
-    .vit[data-act] { cursor: pointer; }
-    .vit[data-act]:hover { background: rgba(127,127,127,.1); }
-    .vit > ha-icon { --mdc-icon-size: 22px; display: flex; flex: none; }
-    .vit .vt { display: grid; gap: 1px; min-width: 0; line-height: 1.15; }
-    .vit .vv { font-size: 1.15em; font-weight: 500; color: var(--primary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-    .vit.big .vv { font-size: 1.6em; }
-    .vit .vl { font-size: .72em; color: var(--secondary-text-color); text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .vit.off { --c: var(--disabled-text-color, #9e9e9e); } .vit.off .vv { color: var(--secondary-text-color); font-weight: 400; }
-    .vit.small { padding-inline: 10px; gap: 8px; } .vit.small > ha-icon { --mdc-icon-size: 20px; }
-    .vit.fit1 .vv { font-size: .98em; } .vit.fit2 .vv { font-size: .82em; }
-    .vwrap { container-type: inline-size; }
-    .vit .lvl { display: block; height: 3px; border-radius: 2px; margin-top: 4px; background: rgba(127,127,127,.25); overflow: hidden; }
-    .vit .lvl i { display: block; height: 100%; border-radius: 2px; background: var(--c); }
+    /* name on top, one quiet status line under it; battery and Wi-Fi as plain icons on the right */
+    .head .who { flex: 1 1 0; }
+    .status { display: flex; flex-wrap: wrap; align-items: center; gap: 0 5px; min-width: 0; margin-top: 1px; font-size: .92em; color: var(--secondary-text-color); white-space: nowrap; }
+    .status ha-icon { --mdc-icon-size: 16px; display: flex; flex: none; color: var(--c); }
+    .status .sv { color: var(--c); font-weight: 500; flex: none; }
+    /* "since yesterday 9:42 PM" moves whole to a second line when it does not fit beside "At home"; it ellipsises only if even a line of its own is too narrow */
+    .status .sl { overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+    .status[data-act]:hover .sv { text-decoration: underline; }
+    .status .chip { padding: 1px 8px; font-size: .85em; }
+    .vit { display: grid; gap: 3px; justify-items: end; flex: 0 1 auto; min-width: 0; max-width: 46%; font-size: .85em; color: var(--secondary-text-color); }
+    .vi { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .vi ha-icon { --mdc-icon-size: 16px; display: flex; flex: none; color: var(--c); }
+    .vi span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .vi.fit1 { font-size: .92em; } .vi.fit2 { font-size: .82em; }
+    .vi[data-act]:hover { color: var(--primary-text-color); }
+    .vi.off { --c: var(--disabled-text-color, #9e9e9e); }
+    @container head (max-width: 340px) { .vit { max-width: 40%; } .vi.fit1 { font-size: .85em; } .vi.fit2 { font-size: .75em; } }
+    ha-card[data-size="small"] .head { padding: 10px 14px 6px; gap: 10px; }
+    ha-card[data-size="small"] .head .avatar { width: 40px; height: 40px; font-size: 15px; }
+    ha-card[data-size="small"] .head .avatar .badge { width: 18px; height: 18px; }
+    ha-card[data-size="small"] .name { font-size: 1em; }
+    ha-card[data-size="large"] .head { padding: 20px 20px 12px; gap: 18px; }
+    ha-card[data-size="large"] .head .avatar { width: 76px; height: 76px; font-size: 26px; }
+    ha-card[data-size="large"] .head .avatar .badge { width: 26px; height: 26px; }
+    ha-card[data-size="large"] .name { font-size: 1.4em; }
+    ha-card[data-size="large"] .vit { font-size: .92em; }
     .trip { margin: 0 16px 10px; padding: 7px 14px 7px 10px; border-radius: 999px; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; color: var(--c); width: fit-content; max-width: calc(100% - 32px); box-sizing: border-box;
       background: rgba(var(--rgb-primary-color, 3, 169, 244), .12); background: color-mix(in srgb, var(--c) 14%, transparent); font-size: .9em; }
     .trip ha-icon { --mdc-icon-size: 20px; display: flex; animation: bob 1.6s ease-in-out infinite; }
@@ -861,7 +890,7 @@ class MoonpebblePersonCard extends BcCard {
   }
   skeleton() {
     const c = this._cfg
-    return `<div data-r="head"></div><div data-r="vitals"></div><div data-r="trip"></div>${c.show_location ? `<div data-r="loc"></div>` : ""}${c.rows.length ? `<div class="rows" data-r="rows"></div>` : ""}
+    return `<div data-r="head"></div><div data-r="trip"></div>${c.show_location ? `<div data-r="loc"></div>` : ""}${c.rows.length ? `<div class="rows" data-r="rows"></div>` : ""}
       ${c.show_stats ? `<div data-r="stats"></div>` : ""}${c.show_day ? `<div data-r="day"></div>` : ""}
       ${c.show_map ? `<div class="map" data-r="map"></div>` : ""}${c.show_timeline ? `<div data-r="timeline"></div>` : ""}<div class="foot" data-r="foot"></div><div class="tip"></div>`
   }
@@ -878,15 +907,13 @@ class MoonpebblePersonCard extends BcCard {
     const ring = a.moving ? w.color : stale ? "var(--disabled-text-color, #9e9e9e)" : w.color
     const pos = livePos(hass, p)
     const hd = cfg.show_home_distance ? homeDistance(hass, pos, p.person) : null
-    // At home the band's first cell says so; repeating it under the name would be noise.
-    const atHome = !a.moving && !!hd && !hd.away
+    this.shadowRoot.querySelector("ha-card")?.setAttribute("data-size", cfg.size)
+    const status = this._status(hass, t, f, p, hd, w, stale)
+    const chips = this._vitals(hass, t, f, p, hd, w)
     this.set("head", `<div class="head"${cfg.tap_action?.action !== "none" ? `data-act="head" role="button" tabindex="0" aria-label="${esc(name)}"` : ""}>
       <div class="avatar ${a.moving ? "moving" : ""}" style="--c:${esc(p.color)};--ring:${w.color};${pic ? `background-image:${cssUrl(pic)}` : ""}">${pic ? "" : esc(initials(name))}<span class="badge"><ha-icon icon="${w.icon}"></ha-icon></span></div>
-      <div class="who"><div class="name">${esc(name)}</div>
-        ${atHome ? "" : `<div class="where" style="--c:${w.color}"><ha-icon icon="${w.icon}"></ha-icon>${w.strong ? `<b>${esc(w.text)}</b>` : `<span>${esc(w.text)}</span>`}${w.since ? `<span>· ${esc(w.since)}</span>` : ""}</div>`}</div>
-      <div class="side">${this._homePill(hass, t, f, p, hd, w)}${stale ? `<span class="chip warn"><ha-icon icon="mdi:clock-alert-outline"></ha-icon>${esc(ago(f, t, p.lastSeenS))}</span>` : ""}</div>
+      <div class="who"><div class="name">${esc(name)}</div>${status}</div>${chips}
     </div>`)
-    this._vitals(hass, t, f, p, hd, w)
     // While someone is on a trip, say so with how far they've got.
     // While someone is on a trip it is one pill: what they are doing, how fast, since when, and how far so far.
     if (a.moving) {
@@ -943,19 +970,26 @@ class MoonpebblePersonCard extends BcCard {
     this.set("foot", a.app_path ? `<button class="btn" data-act="open"><ha-icon icon="mdi:open-in-new"></ha-icon>${esc(t("open_timeline"))}</button>` : "")
     this.shadowRoot.querySelector(".foot").style.display = a.app_path ? "" : "none"
   }
-  // At the top right: home or away. At home it says since when; away, how far. A tap opens the person's home/away history.
-  _homePill(hass, t, f, p, hd, w) {
-    if (!hd) return ""
+  // The line under the name. At home: since when (Home Assistant decides both, so a stray fix cannot restart the clock).
+  // Elsewhere: what they are doing, with how far from home. A tap opens the home/away history.
+  _status(hass, t, f, p, hd, w, stale) {
     const a = p.a
-    const isHome = String(a.place_group || "").toLowerCase() === "home" || /^home$/i.test(a.place || "")
-    const since = isHome && a.place_since ? t("since", { time: f.time.format(new Date(a.place_since)) }) : ""
-    const [icon, v, l] = hd.away
-      ? ["mdi:home-map-marker", distance(f, hd.m, p.unit), t("from_home_short")]
-      : ["mdi:home-heart", t("at_home"), since]
-    return `<div class="hpill${hd.away ? " away" : ""}" style="--c:${w.color}" data-act="home" role="button" tabindex="0" title="${esc(t("history"))}"><ha-icon icon="${icon}"></ha-icon>
-      <div class="ht"><span class="hv">${esc(v)}</span>${l ? `<span class="hl">${esc(l)}</span>` : ""}</div></div>`
+    const ps = p.person ? hass.states[p.person] : null
+    const known = ps && !["unknown", "unavailable"].includes(ps.state)
+    const isHome = !a.moving && (known ? ps.state === "home" : !!hd && !hd.away)
+    const sinceMs = known ? Date.parse(ps.last_changed) : a.place_since ? new Date(a.place_since).getTime() : NaN
+    const since = isHome && Number.isFinite(sinceMs) && this._cfg.show_since ? sinceText(t, f, sinceMs) : ""
+    const warn = stale ? `<span class="chip warn"><ha-icon icon="mdi:clock-alert-outline"></ha-icon>${esc(ago(f, t, p.lastSeenS))}</span>` : ""
+    let icon, v, l
+    if (isHome) { icon = "mdi:home-heart"; v = t("at_home"); l = since }
+    else {
+      icon = w.icon; v = w.text; l = w.since || ""
+      if (hd?.away) l = [l, `${distance(f, hd.m, p.unit)} ${t("from_home_short")}`].filter(Boolean).join(" · ")
+    }
+    const c = isHome ? "var(--success-color, #43a047)" : w.color
+    return `<div class="status" style="--c:${c}"${hd ? ` data-act="home" role="button" tabindex="0" title="${esc(t("history"))}"` : ""}><ha-icon icon="${icon}"></ha-icon><span class="sv">${esc(v)}</span>${l ? `<span class="sl">${esc(l)}</span>` : ""}${warn}</div>`
   }
-  // The band under the name: the battery and the Wi-Fi. Each is there only when it has something to say.
+  // Small chips under the name: the battery and the Wi-Fi. Each is there only when it has something to say.
   _vitals(hass, t, f, p, hd, w) {
     const cfg = this._cfg
     const cells = []
@@ -964,7 +998,7 @@ class MoonpebblePersonCard extends BcCard {
     const be = cfg.battery_entity && hass.states[cfg.battery_entity]
     let level = be ? parseFloat(be.state) : NaN
     if (!Number.isFinite(level)) level = p.battery != null && p.battery !== "" ? parseFloat(p.battery) : NaN
-    if (Number.isFinite(level)) {
+    if (cfg.show_battery && Number.isFinite(level)) {
       const b = Math.max(0, Math.min(100, Math.round(level)))
       const charging = [be?.attributes?.battery_charging, p.charging].some((x) => x === true || x === "true" || x === "on") || (be && /charging/i.test(be.attributes?.charging_status || ""))
       const tens = b >= 95 ? "100" : String(Math.max(10, Math.floor(b / 10) * 10))
@@ -973,7 +1007,7 @@ class MoonpebblePersonCard extends BcCard {
       cells.push({ small: true, icon, v: `${b}%`, l: charging ? t("charging") : t("battery"), c, bar: b, ent: be ? cfg.battery_entity : null })
     }
     const we = cfg.wifi_entity && hass.states[cfg.wifi_entity]
-    if (cfg.wifi_entity) {
+    if (cfg.show_wifi && cfg.wifi_entity) {
       const st = we?.state
       const gone = !we || ["unknown", "unavailable", "", "off", "none", "disconnected", "not connected", "<not connected>", "not_connected"].includes(String(st).trim().toLowerCase())
       const binary = cfg.wifi_entity.startsWith("binary_sensor.")
@@ -983,9 +1017,7 @@ class MoonpebblePersonCard extends BcCard {
       cells.push({ wide: true, fit, icon: gone ? "mdi:wifi-off" : "mdi:wifi", v, l: t("wifi"), c: "var(--primary-color)", off: gone, ent: cfg.wifi_entity })
     }
     cells.forEach((c, i) => { if (c.ent) this._vit[i] = c.ent })
-    this.set("vitals", cells.length ? `<div class="vwrap"><div class="vitals" data-rest="${cells.filter((c) => !c.home).length}" style="grid-template-columns:${cells.map((c) => (c.small ? "minmax(0,.7fr)" : c.wide ? "1.3fr" : "1fr")).join(" ")}">${cells.map((c, i) =>
-      `<div class="vit${c.home ? " home" : ""}${c.big ? " big" : ""}${c.small ? " small" : ""}${c.fit || ""}${c.off ? " off" : ""}" style="--c:${c.c}"${c.ent ? ` data-act="vit:${i}" role="button" tabindex="0"` : ""}><ha-icon icon="${c.icon}"></ha-icon>
-        <div class="vt"><span class="vv" title="${esc(c.v)}">${esc(c.v)}</span>${c.l ? `<span class="vl">${esc(c.l)}</span>` : ""}${c.bar != null ? `<span class="lvl"><i style="width:${c.bar}%"></i></span>` : ""}</div></div>`).join("")}</div></div>` : "")
+    return cells.length ? `<div class="vit">${cells.map((c, i) => `<span class="vi${c.off ? " off" : ""}${c.fit || ""}" style="--c:${c.c}" title="${esc(`${c.l}: ${c.v}`)}"${c.ent ? ` data-act="vit:${i}" role="button" tabindex="0"` : ""}><ha-icon icon="${c.icon}"></ha-icon><span>${esc(c.v)}</span></span>`).join("")}</div>` : ""
   }
   _seg(hass, t, f, s, p) {
     const col = s.k === "stay" ? placeColor(hass, s.n, s.t) : modeColor(s.t, p.dark)

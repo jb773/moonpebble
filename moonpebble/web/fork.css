@@ -558,10 +558,10 @@ a.vbars__col { text-decoration: none; cursor: pointer; }
    --rail is the rail's width, --panel-w the panel's, --dock how far in from the left the card reaches, which is
    what the period, replay bar and messages keep clear of. */
 @media (min-width: 769px) {
-  .map-wrap { --edge: 12px; --rail: 54px; --panel-w: 480px; --dock: 0px; }
+  .map-wrap { --edge: 12px; --rail: 54px; --panel-w: 404px; --dock: 0px; }
   .map-wrap:has(#map.panel-open) { --dock: calc(var(--edge) + var(--rail) + var(--panel-w) + 8px); }
-  @media (max-width: 1280px) { .map-wrap { --panel-w: 420px; } }
-  @media (max-width: 1024px) { .map-wrap { --panel-w: 380px; } }
+  @media (max-width: 1280px) { .map-wrap { --panel-w: 372px; } }
+  @media (max-width: 1024px) { .map-wrap { --panel-w: 344px; } }
   .map-wrap:has(#map[data-tl="compact"]) { --panel-w: 340px; }
 
   #panel {
@@ -591,27 +591,27 @@ a.vbars__col { text-decoration: none; cursor: pointer; }
   #map.panel-open ~ .map-period { --map-panel-width: var(--dock); left: var(--dock); }
 }
 
-@media (max-width: 768px) {
-  #panel.tl-sheet {
-    --sheet-h: 46dvh;
+/* sheet UI (phone always; desktop by setting) */
+  html.sheet-ui #panel.tl-sheet {
+    --sheet-h: calc(var(--half, .46) * 100dvh);
     left: 0; top: auto; bottom: 0; width: 100%; max-width: none; height: var(--sheet-h);
     border-right: 0; border-top: 1px solid oklch(var(--bc) / .15); border-radius: 16px 16px 0 0;
     box-shadow: 0 -6px 24px rgb(0 0 0 / .18);
     transform: translateY(105%);
     transition: transform .3s cubic-bezier(.4, 0, .2, 1), height .25s cubic-bezier(.4, 0, .2, 1);
   }
-  #panel.tl-sheet.open { transform: none; }
-  #panel.tl-sheet.dragging { transition: none; }
-  #panel.tl-sheet[data-tl="peek"] { --sheet-h: 164px; }
-  #panel.tl-sheet[data-tl="full"] { --sheet-h: 100%; border-radius: 0; }
-  #panel.tl-sheet.dragging { height: var(--sheet-h); }
+  html.sheet-ui #panel.tl-sheet.open { transform: none; }
+  html.sheet-ui #panel.tl-sheet.dragging { transition: none; }
+  html.sheet-ui #panel.tl-sheet[data-tl="peek"] { --sheet-h: 164px; }
+  html.sheet-ui #panel.tl-sheet[data-tl="full"] { --sheet-h: 100%; border-radius: 0; }
+  html.sheet-ui #panel.tl-sheet.dragging { height: var(--sheet-h); }
   /* The map is not resized for the sheet; it is only covered, and the camera keeps what is left in view. */
-  #map.panel-open[data-tl] { width: 100% !important; margin-left: 0; }
-  #panel.tl-sheet .panel-header { position: relative; padding-top: 1rem; padding-bottom: .2rem; border-bottom: 0; touch-action: none; cursor: grab; flex-wrap: nowrap; }
-  #panel.tl-sheet[data-tl="full"] .panel-header { padding-top: .75rem; }
-  #panel.tl-sheet .sheet-grip { display: block; position: absolute; top: .4rem; left: 50%; width: 2.5rem; height: .25rem; margin-left: -1.25rem; border-radius: 9999px; background: oklch(var(--bc) / .25); }
-  #panel.tl-sheet[data-tl="full"] .sheet-grip { display: none; }
-}
+  html.sheet-ui #map.panel-open[data-tl] { width: 100% !important; margin-left: 0; }
+  html.sheet-ui #panel.tl-sheet .panel-header { position: relative; padding-top: 1rem; padding-bottom: .2rem; border-bottom: 0; touch-action: none; cursor: grab; flex-wrap: nowrap; }
+  html.sheet-ui #panel.tl-sheet[data-tl="full"] .panel-header { padding-top: .75rem; }
+  html.sheet-ui #panel.tl-sheet .sheet-grip { display: block; position: absolute; top: .4rem; left: 50%; width: 2.5rem; height: .25rem; margin-left: -1.25rem; border-radius: 9999px; background: oklch(var(--bc) / .25); }
+  html.sheet-ui #panel.tl-sheet[data-tl="full"] .sheet-grip { display: none; }
+
 
 /* ---------- the Replay bar: one control for the day, or several ----------
    The strip shows where the day went: stops as blue blocks, journeys in the colour of how they were made, and
@@ -639,12 +639,12 @@ a.vbars__col { text-decoration: none; cursor: pointer; }
 #panel[data-tl="peek"] .panel-body { display: none; }
 
 /* On a phone the bar sits flush on the sheet's top edge, so the two read as one control. */
-@media (max-width: 768px) {
-  #panel.tl-sheet[data-tl="peek"] { --sheet-h: 64px; }
-  .replay-dock, .replay-dock:has(.replay-panel:not(.hidden)) { left: 0; right: 0; width: auto; margin: 0; bottom: var(--sheet-bottom, 0px); transition: bottom .25s cubic-bezier(.4, 0, .2, 1); }
-  .replay-dock .replay-panel { border-radius: 14px 14px 0 0; border-bottom: 0; box-shadow: 0 -4px 14px rgb(0 0 0 / .12); }
-  .replay-dock .map-range-statistics { margin-bottom: 8px; }
-}
+/* sheet UI (phone always; desktop by setting) */
+  html.sheet-ui #panel.tl-sheet[data-tl="peek"] { --sheet-h: 64px; }
+  html.sheet-ui .replay-dock, html.sheet-ui .replay-dock:has(.replay-panel:not(.hidden)) { left: 0; right: 0; width: auto; margin: 0; bottom: var(--sheet-bottom, 0px); transition: bottom .25s cubic-bezier(.4, 0, .2, 1); }
+  html.sheet-ui .replay-dock .replay-panel { border-radius: 14px 14px 0 0; border-bottom: 0; box-shadow: 0 -4px 14px rgb(0 0 0 / .12); }
+  html.sheet-ui .replay-dock .map-range-statistics { margin-bottom: 8px; }
+
 /* The map's buttons stay clear of the Replay bar and the sheet: they scroll if the map left in view is short. */
 @media (max-width: 768px) { .map-button-cluster { max-height: calc(100% - var(--covered-bottom, 0px) - 80px); } }
 
@@ -702,4 +702,545 @@ a.vbars__col { text-decoration: none; cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   .mp-loader__trail i { animation: mp-pebble-calm 2.4s ease-in-out infinite; }
   @keyframes mp-pebble-calm { 50% { background: oklch(var(--p) / .6); } }
+}
+
+/* ---------- the playback controls ---------- */
+.replay-play-btn, .replay-follow-btn, .replay-step-btn, .replay-speed-btn { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 9999px; background: oklch(var(--bc) / .07); color: inherit; cursor: pointer; flex: none; font: inherit; transition: background-color .15s, color .15s; }
+.replay-play-btn:hover, .replay-follow-btn:hover, .replay-step-btn:hover, .replay-speed-btn:hover { background: oklch(var(--bc) / .14); }
+.replay-play-btn { background: oklch(var(--p)); color: oklch(var(--pc)); box-shadow: 0 2px 8px oklch(var(--p) / .35); }
+.replay-play-btn:hover { background: oklch(var(--p) / .88); }
+.replay-play-btn svg { width: 16px; height: 16px; fill: currentColor; stroke-width: 2.4; }
+.replay-play-btn .play-icon svg { margin-left: 1px; }
+.replay-play-btn .play-icon, .replay-play-btn .pause-icon { display: grid; place-items: center; font-size: 0; letter-spacing: 0; margin: 0; }
+.replay-play-btn .hidden { display: none; }
+.replay-follow-btn.following { background: oklch(var(--p) / .16); color: oklch(var(--p)); }
+.replay-follow-icon { width: 17px; height: 17px; }
+.replay-speed-btn { width: auto; min-width: 42px; padding: 0 .7rem; font-size: .8125rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.replay-action-controls { gap: 6px; }
+
+/* ---------- the seekbar and the timeline ----------
+   Phone: the seekbar is always at the foot of the map, bare: just the strip and a Timeline button. Scrubbing it floats a
+   pill above it with the time and place. The timeline opens ABOVE the seekbar, half the screen or all of it, with nothing
+   in it but the stops; the buttons at the seekbar's end expand it or fold it away again. Desktop: the bar is as it was,
+   with a Timeline button that opens the side card. */
+.dock-grip, .seek-btns, .pull-tab, .seek-pill, .sheet-controls { display: none; }
+.replay-tl-btn { display: none; align-items: center; gap: .2rem; height: 28px; padding: 0 .5rem 0 .75rem; border: 0; border-radius: 9999px; background: oklch(var(--bc) / .07); color: inherit; font: inherit; font-size: .75rem; font-weight: 700; white-space: nowrap; cursor: pointer; flex: none; }
+.replay-tl-btn:hover { background: oklch(var(--bc) / .14); }
+.replay-tl-btn svg { width: 14px; height: 14px; }
+.replay-tl-btn[aria-pressed="true"] { background: oklch(var(--p) / .14); color: oklch(var(--p)); }
+@media (min-width: 769px) {
+  .replay-tl-btn { display: inline-flex; }
+  .replay-controls-row { padding-right: 0; }
+}
+
+/* sheet UI (phone always; desktop by setting) */
+  /* The seekbar is a card that floats clear of the screen's bottom edge: the system's gesture zone sits there and
+     eats touches, so nothing that has to be grabbed is allowed near it. */
+  html.sheet-ui .map-wrap { --dock-off: 22px; --gap: 8px; --edge: 8px; }
+  html.sheet-ui .replay-dock .map-range-statistics, html.sheet-ui #btn-replay, html.sheet-ui #tool-replay { display: none; }
+  html.sheet-ui .replay-dock, html.sheet-ui .replay-dock:has(.replay-panel:not(.hidden)) { left: var(--edge); right: var(--edge); width: auto; margin: 0; bottom: calc(var(--dock-off) + env(safe-area-inset-bottom)) !important; z-index: 10000; transition: none; padding-bottom: 0; }
+  html.sheet-ui .replay-dock .replay-panel { display: flex; flex-direction: column; padding: 0 10px 9px; border: 1px solid oklch(var(--bc) / .12); border-radius: 14px; box-shadow: 0 6px 22px rgb(0 0 0 / .22); touch-action: none; }
+  html.sheet-ui .dock-grip { display: grid; place-items: center; height: 16px; margin: 0 -10px; order: 0; cursor: grab; touch-action: none; }
+  html.sheet-ui .dock-grip i { width: 34px; height: 4px; border-radius: 9999px; background: oklch(var(--bc) / .25); }
+  html.sheet-ui #map-wrap:not([data-sheet="mini"]) .dock-grip { display: none; }
+  html.sheet-ui #map-wrap:not([data-sheet="mini"]) .replay-panel { padding-top: 9px; }
+  html.sheet-ui .replay-controls-row, html.sheet-ui .replay-time-label, html.sheet-ui .replay-scrubber-tip { display: none; }
+  html.sheet-ui .replay-day-segments { order: 1; }
+  /* a slim strip with the playhead's dot on it; the grip above has its own row, so nothing overlaps it */
+  html.sheet-ui .replay-scrubber-wrapper { order: 2; gap: 8px; margin-top: 0; align-items: center; }
+  html.sheet-ui .replay-scrubber-track { height: 30px; overflow: visible; }
+  html.sheet-ui .replay-seg-layer, html.sheet-ui .replay-density-container { overflow: hidden; border-radius: 5px; }
+  html.sheet-ui .replay-scrubber { top: 0; height: 100%; }
+  html.sheet-ui .replay-head { top: 0; bottom: 0; }
+  html.sheet-ui .replay-head::before { top: 50%; width: 20px; height: 20px; margin: -10px 0 0 -10px; border-radius: 9999px; background: var(--head); box-shadow: 0 0 0 2.5px #fff, 0 0 0 4px rgb(0 0 0 / .22), 0 2px 6px rgb(0 0 0 / .4); filter: none; }
+  html.sheet-ui .replay-head::after { display: none; }
+
+  /* the toggle at the seekbar's end: dressed like the map's left-hand buttons, with an arrow that says what pressing it does */
+  html.sheet-ui .seek-btns { display: flex; flex: none; }
+  html.sheet-ui .seek-btn-tl, html.sheet-ui .seek-btn-size { position: relative; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 1px solid oklch(var(--bc) / .15); border-radius: 6px; background: oklch(var(--b1)); color: oklch(var(--bc) / .75); cursor: pointer; touch-action: manipulation; flex: none; }
+  html.sheet-ui .seek-btn-tl:active, html.sheet-ui .seek-btn-size:active { background: color-mix(in oklab, oklch(var(--bc)) 10%, oklch(var(--b1))); }
+  html.sheet-ui .seek-btn-tl svg, html.sheet-ui .seek-btn-size svg { width: 20px; height: 20px; }
+  html.sheet-ui .seek-btn-tl .seek-badge { position: absolute; right: -4px; top: -4px; width: 14px; height: 14px; padding: 1px; border-radius: 9999px; background: oklch(var(--b1)); color: oklch(var(--bc)); box-shadow: 0 0 0 1px oklch(var(--bc) / .2); }
+  html.sheet-ui .seek-btn-tl[aria-pressed="true"] { background: oklch(var(--p)); border-color: oklch(var(--p)); color: oklch(var(--pc)); }
+  html.sheet-ui .seek-btn-tl[aria-pressed="true"] .seek-badge { background: oklch(var(--pc)); color: oklch(var(--p)); box-shadow: none; }
+  html.sheet-ui .map-button-cluster__btn[data-tab="timeline"] { display: none; }
+
+  /* the timeline: a card above the seekbar, the controls along its top, nothing in it but the stops */
+  html.sheet-ui #panel.tl-sheet { --sheet-h: calc(var(--half, .46) * 100dvh); left: var(--edge); width: calc(100% - 2 * var(--edge)); bottom: calc(var(--dock-h, 64px) + var(--dock-off) + var(--gap)); border: 1px solid oklch(var(--bc) / .12); border-radius: 18px; box-shadow: 0 6px 22px rgb(0 0 0 / .22); z-index: 9990; transform: translateY(calc(100% + var(--dock-h, 64px) + var(--dock-off) + var(--gap) + 30px)); }
+  html.sheet-ui #panel.tl-sheet.open { transform: none; }
+  html.sheet-ui #panel.tl-sheet[data-tl="full"] { --sheet-h: calc(100% - var(--dock-h, 64px) - var(--dock-off) - var(--gap) - var(--top-gap, 34px)); }
+  html.sheet-ui #panel.tl-sheet .panel-header { padding: 16px 8px 4px 10px; height: auto; min-height: 22px; flex-wrap: wrap; }
+  html.sheet-ui #panel.tl-sheet .panel-header > :not(.sheet-grip, .sheet-controls) { display: none; }
+  html.sheet-ui #panel.tl-sheet .sheet-grip, html.sheet-ui #panel.tl-sheet[data-tl="full"] .sheet-grip { display: block; top: 6px; }
+  html.sheet-ui #panel.tl-sheet .timeline-tab-content { padding-top: 0; }
+  html.sheet-ui #panel.tl-sheet[data-tl="half"] :is(.timeline-day-header, .timeline-range-head) { display: none; }
+  html.sheet-ui .sheet-controls { display: flex; align-items: center; width: 100%; gap: 8px; }
+  html.sheet-ui .sheet-controls .seek-btn-size { order: 2; margin-left: auto; }
+  html.sheet-ui .sheet-controls .replay-action-controls { order: 1; display: flex; flex: 1 1 auto; justify-content: flex-start; gap: 8px; min-width: 0; }
+  html.sheet-ui .sheet-controls .replay-step-btn, html.sheet-ui .sheet-controls .replay-follow-btn, html.sheet-ui .sheet-controls .replay-play-btn, html.sheet-ui .sheet-controls .replay-speed-btn { height: 30px; touch-action: manipulation; }
+  html.sheet-ui .sheet-controls .replay-step-btn, html.sheet-ui .sheet-controls .replay-follow-btn, html.sheet-ui .sheet-controls .replay-play-btn { width: 30px; }
+  html.sheet-ui .sheet-controls .replay-play-btn svg { width: 18px; height: 18px; }
+  html.sheet-ui #map-wrap[data-sheet="mini"] .sheet-controls { display: none; }
+
+  /* the pill that floats above the seekbar while it is being scrubbed */
+  html.sheet-ui .seek-pill { position: absolute; z-index: 10002; bottom: calc(var(--dock-h, 64px) + var(--dock-off) + 14px); left: 50%; max-width: calc(100% - 24px); display: flex; align-items: baseline; gap: 8px; padding: 7px 14px; border-radius: 9999px; background: oklch(var(--n)); color: oklch(var(--nc)); box-shadow: 0 6px 18px rgb(0 0 0 / .3); font-size: .875rem; white-space: nowrap; pointer-events: none; opacity: 0; transform: translateX(-50%) translateY(6px); transition: opacity .25s, transform .25s; }
+  html.sheet-ui .seek-pill.on { opacity: 1; transform: translateX(-50%); }
+  html.sheet-ui .seek-pill b { font-variant-numeric: tabular-nums; }
+  html.sheet-ui .seek-pill span { min-width: 0; overflow: hidden; text-overflow: ellipsis; opacity: .85; }
+  html.sheet-ui .seek-pill span:empty { display: none; }
+
+
+/* ---------- the phone's timeline: browse, don't manage ----------
+   Places are the content, so they carry the weight; journeys are a quiet line between them. Everything that edits
+   (search, groups, select, notes, add, the track's own buttons) stays on the desktop panel; a visit still opens
+   its editor in place. */
+/* sheet UI (phone always; desktop by setting) */
+  /* the controls fit on one row beside the chevron, the point counter included */
+  html.sheet-ui .sheet-controls .replay-action-controls { gap: 6px; overflow: hidden; }
+  html.sheet-ui .sheet-controls .replay-speed-btn { min-width: 38px; padding: 0 .55rem; }
+  html.sheet-ui .sheet-controls .replay-cycle-controls { display: inline-flex; align-items: center; gap: 2px; margin-left: 2px; padding-left: 6px; border-left: 1px solid oklch(var(--bc) / .15); flex: none; }
+  html.sheet-ui .sheet-controls .replay-cycle-controls.hidden { display: none; }
+  html.sheet-ui .sheet-controls .replay-cycle-controls button { width: 24px; height: 28px; min-height: 0; padding: 0; font-size: .85rem; border-radius: 6px; }
+  html.sheet-ui .sheet-controls .replay-point-counter { font-size: .75rem; font-variant-numeric: tabular-nums; opacity: .7; min-width: 2.2em; text-align: center; }
+
+  /* journeys: a light line of text; stops: the name, large */
+  html.sheet-ui #panel.tl-sheet .journey-leg, html.sheet-ui #panel.tl-sheet .gap-leg { min-height: calc(1.4rem + min(var(--tl-leg-extra, 0px), 8px)); }
+  html.sheet-ui #panel.tl-sheet .journey-leg__summary, html.sheet-ui #panel.tl-sheet .journey-leg__time { font-size: .75rem; color: oklch(var(--bc) / .55); }
+  html.sheet-ui #panel.tl-sheet .journey-leg__verb { font-weight: 500; }
+  html.sheet-ui #panel.tl-sheet .visit-row__title { font-size: 1rem; font-weight: 650; line-height: 1.25; }
+  html.sheet-ui #panel.tl-sheet .visit-row__duration { font-size: .8rem; font-weight: 600; }
+  html.sheet-ui #panel.tl-sheet[data-tl="half"] :is(.visit-row__stats, .visit-row__points, .visit-row__address, .visit-edit-btn) { display: none; }
+
+  /* an open journey is a line of numbers, not a form */
+  html.sheet-ui #panel.tl-sheet .track-info-card { padding: .35rem .6rem .5rem; gap: .3rem; }
+  html[data-dl="phone"] #panel.tl-sheet :is(.track-info-card__id, .track-info-actions, .track-info-segments) { display: none; }
+  html.sheet-ui #panel.tl-sheet .track-info-stats { font-size: .75rem; gap: .2rem .6rem; flex-wrap: wrap; }
+
+  /* the full list: the stops and nothing but a one-line day heading above them */
+  html[data-dl="phone"] #panel.tl-sheet :is(.timeline-rail, .timeline-day-header__actions, .timeline-day-modes, .timeline-day-footer) { display: none; }
+  html.sheet-ui #panel.tl-sheet .timeline-day-header { padding-block: .1rem; }
+  html.sheet-ui #panel.tl-sheet .timeline-day-header__summary { margin: 0; font-size: .75rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; text-align: center; }
+  html.sheet-ui #panel.tl-sheet .timeline-day-header__top { gap: 0; }
+
+
+/* ---------- one unit: the open timeline sits on the seekbar, no gap, one shared edge ---------- */
+/* sheet UI (phone always; desktop by setting) */
+  html.sheet-ui #map-wrap:not([data-sheet="mini"]) { --gap: -1px; }
+  html.sheet-ui #map-wrap:not([data-sheet="mini"]) .replay-dock .replay-panel { border-top-left-radius: 0; border-top-right-radius: 0; border-top-color: oklch(var(--bc) / .08); box-shadow: 0 10px 22px rgb(0 0 0 / .18); }
+  html.sheet-ui #panel.tl-sheet.open { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom: 0; box-shadow: 0 -6px 22px rgb(0 0 0 / .18); }
+
+  /* smaller playback controls */
+  html.sheet-ui .sheet-controls { gap: 6px; }
+  html.sheet-ui .sheet-controls .replay-action-controls { gap: 5px; }
+  html.sheet-ui .sheet-controls .replay-play-btn svg { width: 15px; height: 15px; }
+  html.sheet-ui .sheet-controls .replay-step-btn svg, html.sheet-ui .sheet-controls .replay-follow-btn svg { width: 15px; height: 15px; }
+  html.sheet-ui .sheet-controls .replay-speed-btn { font-size: .75rem; min-width: 34px; padding: 0 .45rem; }
+  html.sheet-ui .sheet-controls .seek-btn-size { width: 30px; height: 30px; }
+  html.sheet-ui .sheet-controls .seek-btn-size svg { width: 17px; height: 17px; }
+  html.sheet-ui #panel.tl-sheet .panel-header { padding-bottom: 2px; }
+
+  /* the day line is just the arrows and the date; the rest is detail */
+  html[data-dl="phone"] #panel.tl-sheet .timeline-day-header__summary { display: none; }
+  html.sheet-ui #panel.tl-sheet[data-tl="half"] .timeline-day-header { display: block; padding: 0; margin: 0; }
+  html.sheet-ui #panel.tl-sheet .timeline-day-header__nav { min-height: 0; padding: 0; }
+  html.sheet-ui #panel.tl-sheet .timeline-day-header__nav .btn { width: 28px; height: 26px; min-height: 0; }
+  html.sheet-ui #panel.tl-sheet .timeline-day-header__nav .font-semibold { font-size: .8rem; }
+
+  /* a stop is its name and how long: the numbers, groups, links and tags live in the editor.
+     A stop that wants a look (suggested, not confirmed) shows as an open amber ring on the rail. */
+  html[data-dl="phone"] #panel.tl-sheet :is(.visit-row__stats, .visit-row__points, .visit-row__address, .group-chip, .visit-tag, .visit-edit-btn) { display: none; }
+  html[data-dl="phone"] #panel.tl-sheet .visit-row__meta:not(:has(.tz-local)) { display: none; }
+  html.sheet-ui #panel.tl-sheet .visit-row--subdued { opacity: 1; }
+  html.sheet-ui #panel.tl-sheet .visit-row--subdued .visit-status-dot { background: oklch(var(--b1)); box-shadow: inset 0 0 0 2px #f59e0b, 0 0 0 2px oklch(var(--b1)); width: 11px; height: 11px; }
+  html.sheet-ui #panel.tl-sheet .visit-row--subdued .visit-row__title { }
+
+
+/* ---------- the pull tab, and a taller half ---------- */
+/* sheet UI (phone always; desktop by setting) */
+  /* the timeline button is the pull tab now: tap it, or drag it (or any bare part of the card) up and down */
+  html.sheet-ui .dock-grip, html.sheet-ui #panel.tl-sheet .sheet-grip { display: none !important; }
+  html.sheet-ui .replay-dock .replay-panel, html.sheet-ui #map-wrap:not([data-sheet="mini"]) .replay-panel { padding-top: 9px; }
+  html.sheet-ui .seek-btn-tl { touch-action: none; }
+  html.sheet-ui #panel.tl-sheet .panel-header { padding: 6px 8px 2px 10px; min-height: 0; }
+  /* follow and the point counter are for the desktop bar: playing re-centres on its own */
+  html.sheet-ui .sheet-controls :is(#replay-follow, .replay-cycle-controls) { display: none !important; }
+
+
+/* ---------- the tab, and the date above the controls ---------- */
+/* sheet UI (phone always; desktop by setting) */
+  /* a button that is also a pull tab: a little taller, a grip notch across its top edge, the arrow badge below it */
+  html.sheet-ui .seek-btn-tl { width: 40px; height: 44px; border-radius: 10px; padding-top: 6px; }
+  html.sheet-ui .seek-btn-tl::before { content: ""; position: absolute; top: 4px; left: 50%; width: 18px; height: 3px; margin-left: -9px; border-radius: 9999px; background: currentColor; opacity: .35; }
+  html.sheet-ui .seek-btn-tl .seek-badge { top: auto; bottom: -4px; right: -4px; }
+  html.sheet-ui .seek-btn-tl svg:first-child { margin-top: 2px; }
+
+  /* the day line (back, date, next) is the first row; the playback controls sit between it and the stops */
+  html.sheet-ui #panel.tl-sheet .panel-header, html.sheet-ui #panel.tl-sheet[data-tl] .panel-header { padding-top: 38px; padding-bottom: 6px; }
+  html.sheet-ui #panel.tl-sheet .timeline-day-header__nav { position: absolute; top: 6px; left: 8px; right: 8px; z-index: 3; }
+  html.sheet-ui #panel.tl-sheet .timeline-day-header, html.sheet-ui #panel.tl-sheet[data-tl="half"] .timeline-day-header { padding: 0; margin: 0; min-height: 0; border: 0; }
+
+/* sheet UI (phone always; desktop by setting) */
+ html.sheet-ui #panel.tl-sheet .timeline-day-header { position: static; } 
+
+
+/* ---------- the pull tab: a small tab standing on the top edge of the unit, at its right ----------
+   It rides the seekbar when the timeline is shut and the timeline's top edge when it is up. Tap it or pull it. */
+/* sheet UI (phone always; desktop by setting) */
+  html.sheet-ui #seek-tl { position: absolute; z-index: 10001; right: calc(var(--edge) + 16px); bottom: calc(var(--dock-off) + env(safe-area-inset-bottom) + var(--unit-h, 64px) - 1px);
+    display: flex; align-items: center; justify-content: center; gap: 6px; width: 64px; height: 26px; padding: 0; border: 1px solid oklch(var(--bc) / .12); border-bottom: 0; border-radius: 13px 13px 0 0;
+    background: oklch(var(--b1)); color: oklch(var(--bc) / .75); box-shadow: 0 -4px 10px rgb(0 0 0 / .12); touch-action: none; cursor: grab; }
+  html.sheet-ui #seek-tl svg { width: 16px; height: 16px; margin: 0; }
+  html.sheet-ui #seek-tl .seek-badge { position: static; width: 14px; height: 14px; padding: 0; background: none; box-shadow: none; color: inherit; }
+  html.sheet-ui #seek-tl::before { display: none; }
+  html.sheet-ui #seek-tl[aria-pressed="true"] { background: oklch(var(--p)); border-color: oklch(var(--p)); color: oklch(var(--pc)); }
+  html.sheet-ui #seek-tl[aria-pressed="true"] .seek-badge { background: none; color: inherit; }
+  /* the tab is out of the seekbar: the strip has the whole width */
+  html.sheet-ui .replay-scrubber-wrapper { gap: 0; }
+
+
+/* ---------- the pull tab, as a tab: curved shoulders onto the card's edge, the expand arrow beside it once open ---------- */
+/* sheet UI (phone always; desktop by setting) */
+  html.sheet-ui .pull-tab { --tab-line: oklch(var(--bc) / .12); position: absolute; z-index: 10001; right: calc(var(--edge) + 22px); bottom: calc(var(--dock-off) + env(safe-area-inset-bottom) + var(--unit-h, 64px) - 1px);
+    display: flex; align-items: center; height: 28px; padding: 0 4px; border: 1px solid var(--tab-line); border-bottom: 0; border-radius: 14px 14px 0 0; background: oklch(var(--b1)); touch-action: none; cursor: grab; }
+  html.sheet-ui .pull-tab::before, html.sheet-ui .pull-tab::after { content: ""; position: absolute; bottom: 0; width: 14px; height: 14px; pointer-events: none; }
+  html.sheet-ui .pull-tab::before { right: 100%; margin-right: 1px; background: radial-gradient(circle at 0 0, transparent 13px, var(--tab-line) 13px, var(--tab-line) 14px, oklch(var(--b1)) 14px); }
+  html.sheet-ui .pull-tab::after { left: 100%; margin-left: 1px; background: radial-gradient(circle at 100% 0, transparent 13px, var(--tab-line) 13px, var(--tab-line) 14px, oklch(var(--b1)) 14px); }
+  html.sheet-ui #seek-tl, html.sheet-ui #seek-size { position: static; width: auto; display: flex; align-items: center; justify-content: center; gap: 3px; height: 26px; padding: 0 8px; border: 0; border-radius: 9px; background: none; color: oklch(var(--bc) / .7); box-shadow: none; touch-action: none; cursor: pointer; }
+  html.sheet-ui #seek-tl[aria-pressed="true"], html.sheet-ui #seek-tl[aria-pressed="true"] .seek-badge { background: none; color: oklch(var(--p)); border: 0; }
+  html.sheet-ui #seek-tl svg, html.sheet-ui #seek-size svg { width: 17px; height: 17px; margin: 0; }
+  html.sheet-ui #seek-tl .seek-badge { width: 14px; height: 14px; }
+  html.sheet-ui #seek-size { display: none; margin-left: 2px; padding: 0 7px; border-left: 1px solid var(--tab-line); border-radius: 0 9px 9px 0; }
+  html.sheet-ui #map-wrap:not([data-sheet="mini"]) #seek-size { display: flex; }
+  html.sheet-ui #seek-tl:active, html.sheet-ui #seek-size:active { background: oklch(var(--bc) / .08); }
+
+
+/* ---------- phone polish: a plain dot, a bare strip, a labelled speed, roomier rows ---------- */
+.replay-speed-btn::before { content: ""; width: 14px; height: 14px; margin-right: 4px; background: currentColor; opacity: .7;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m12 14 4-4'/%3E%3Cpath d='M3.34 19a10 10 0 1 1 17.32 0'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m12 14 4-4'/%3E%3Cpath d='M3.34 19a10 10 0 1 1 17.32 0'/%3E%3C/svg%3E") center / contain no-repeat; }
+.replay-speed-btn { display: inline-flex; align-items: center; justify-content: center; }
+/* sheet UI (phone always; desktop by setting) */
+  /* the playhead is just its dot; the day-range box and the current-stop highlight are desktop furniture */
+  html.sheet-ui .replay-head { background: transparent; box-shadow: none; }
+  
+
+  /* rows: a faint rule between them and a thumb-sized height; the journeys stay slim */
+  html.sheet-ui #panel.tl-sheet .visit-row { min-height: 44px; align-items: center; box-shadow: inset 0 -1px 0 oklch(var(--bc) / .05); }
+  html.sheet-ui #panel.tl-sheet .journey-leg { box-shadow: inset 0 -1px 0 oklch(var(--bc) / .035); }
+
+
+/* ---------- map furniture clear of the seekbar unit (phone) ---------- */
+@media (max-width: 768px) {
+  /* above the seekbar and its tab, but not above the timeline: an open timeline covers it, and it is back once the timeline is away */
+  html.sheet-ui .maplibregl-ctrl-bottom-right { margin-bottom: calc(var(--dock-h, 64px) + var(--dock-off, 0px) + 36px); }
+}
+
+/* ---------- padding pass: one 10px inset everywhere in the unit ---------- */
+html.sheet-ui #panel.tl-sheet .timeline-tab-content { padding-top: 8px; padding-bottom: 8px; }
+html.sheet-ui #panel.tl-sheet .visit-row { padding-left: 10px; padding-right: 10px; }
+html.sheet-ui #panel.tl-sheet .timeline-entry--journey { padding-left: 10px; padding-right: 10px; }
+html.sheet-ui #panel.tl-sheet .timeline-day-header__top { padding-inline: 2px; }
+
+/* ---------- week/month: one compact diary line per day ---------- */
+html.sheet-ui #panel.tl-sheet .timeline-day-header--range { display: flex !important; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 8px 10px !important; margin: 0; min-height: 44px; cursor: pointer; list-style: none; }
+html.sheet-ui #panel.tl-sheet .timeline-day-header--range::-webkit-details-marker { display: none; }
+html.sheet-ui #panel.tl-sheet .timeline-diary-head__number { min-width: 1.6rem; font-size: 1.35rem; text-align: center; }
+html.sheet-ui #panel.tl-sheet .timeline-diary-head__weekday { font-size: .9rem; }
+html.sheet-ui #panel.tl-sheet .timeline-diary-head .timeline-day-header__meta { margin-left: auto; font-size: .75rem; opacity: .75; }
+html.sheet-ui #panel.tl-sheet .timeline-diary-head__facts { padding-left: calc(1.6rem + 10px); margin-top: -2px; font-size: .75rem; }
+html.sheet-ui #panel.tl-sheet .timeline-diary-body { padding: 0 0 6px; }
+html.sheet-ui #panel.tl-sheet .timeline-diary-day:last-child { border-bottom: 0; }
+
+/* Range title sits in the strip at the top of the panel, where the day view has its date nav. */
+html.sheet-ui #panel.tl-sheet .timeline-range-head { display: block !important; position: static; height: 0; padding: 0; margin: 0; border: 0; overflow: visible; }
+html.sheet-ui #panel.tl-sheet .timeline-range-head > .min-w-0 { position: absolute; z-index: 3; left: 8px; right: 8px; top: 6px; height: 28px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+html.sheet-ui #panel.tl-sheet .timeline-range-head > .min-w-0 > div { font-size: .8125rem; }
+html.sheet-ui #panel.tl-sheet .timeline-range-head > .min-w-0 > .font-semibold { font-size: .9rem; }
+html.sheet-ui #panel.tl-sheet .timeline-range-head .timeline-range-head__meta { display: block !important; opacity: .65; }
+html.sheet-ui #panel.tl-sheet .timeline-range-head .timeline-range-head__meta:nth-of-type(n+3) { display: none !important; }
+html.sheet-ui #panel.tl-sheet .timeline-range-head > div:last-child { display: none; }
+html.sheet-ui #panel.tl-sheet .range-step { flex: none; width: 28px; height: 28px; min-height: 0; pointer-events: auto; }
+html.sheet-ui #panel.tl-sheet .range-step:last-child { margin-left: auto; }
+html.sheet-ui #panel.tl-sheet .timeline-range-head > .min-w-0 { pointer-events: none; }
+html.sheet-ui #panel.tl-sheet .timeline-range-head > .min-w-0 > .font-semibold { flex: none; }
+html:not(.sheet-ui) .range-step { display: none; }
+
+/* ---------- what the old dock said, back on desktop ---------- */
+@media (min-width: 769px) {
+  /* one quiet line above the strip: the day, how many points, the time and where the playhead is */
+  html[data-bar] .replay-controls-row { display: flex; order: 1; align-items: center; gap: 12px; margin: 0 0 4px; padding: 0 2px; min-height: 20px; font-size: .78rem; color: oklch(var(--bc) / .7); }
+  html[data-bar] .replay-controls-row > :not(.replay-day-nav):not(.replay-time-block):not(.replay-action-controls) { display: none !important; }
+  html[data-bar] .replay-day-nav, html[data-bar] .replay-time-block { display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0; padding: 0; flex-wrap: nowrap; }
+  html[data-bar] .replay-time-block { flex: 1; justify-content: flex-end; overflow: hidden; }
+  html[data-bar] .replay-time-block > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  html[data-bar] .replay-time-block #replay-time-display { font-weight: 650; color: oklch(var(--bc)); flex: none; font-size: .8rem; }
+  html[data-bar] .replay-time-block #replay-speed-display:empty, html[data-bar] .replay-time-block #replay-extra:empty { display: none; }
+  html[data-bar] .replay-day-segments { order: 2; }
+  html[data-bar] .replay-scrubber-wrapper { order: 3; }
+  html[data-bar] .replay-time-label { display: block; font-size: .68rem; opacity: .6; flex: none; min-width: 0; }
+  html[data-bar] .replay-scrubber-tip { display: block; }
+}
+/* the ends of the strip, on a phone too, but small */
+@media (max-width: 768px) {
+  html.sheet-ui .replay-time-label { display: block; font-size: .62rem; opacity: .55; flex: none; }
+  html.sheet-ui .replay-scrubber-wrapper { gap: 12px; }
+}
+@media (min-width: 769px) {
+  html[data-bar] #replay-day-count { display: none; }
+  html[data-bar][data-range="1"] #replay-day-count { display: inline; }
+  html[data-bar] .replay-time-block > #replay-what { flex: 0 1 auto; }
+  html[data-bar] .replay-time-block > #replay-extra { flex: none; overflow: visible; }
+  html[data-bar] .replay-day-nav { flex: none; }
+}
+
+/* ---------- at rest: the seekbar is there, but no moment of the day is picked until it is used ---------- */
+.replay-panel--idle .replay-head, .replay-panel--idle .replay-active { display: none; }
+#replay-time-display:empty { display: none; }
+
+/* ---------- the day arrows on the seekbar (a phone's top bar has no room for them) ---------- */
+html .replay-day-nav .replay-day-step { display: none; }
+@media (max-width: 768px) {
+  html.sheet-ui .replay-controls-row { display: flex; order: 1; align-items: center; margin: 0 0 6px; padding: 0; min-height: 0; }
+  html.sheet-ui .replay-controls-row > :not(.replay-day-nav) { display: none !important; }
+  html.sheet-ui .replay-day-nav { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; }
+  html.sheet-ui .replay-day-info { flex: 1; justify-content: center; }
+  html.sheet-ui .replay-day-display { font-size: .875rem; }
+  html.sheet-ui #replay-day-count { display: none; }
+  /* once the timeline is up it has its own arrows */
+  html.sheet-ui #map-wrap:not([data-sheet="mini"]) .replay-controls-row { display: none; }
+}
+
+/* ---------- one timeline: the same rows and header in Classic, Dock and on a phone ----------
+   The phone's rows are the model: a place's name is the headline, a journey is a quiet line, and an unconfirmed visit is
+   an amber ring. On a computer the rest of a stop (the group, address, points, Place stats) shows on the row you opened,
+   and search, tags and the day's tools sit behind the button in the card's header. */
+#panel .journey-leg, #panel .gap-leg { min-height: calc(1.4rem + min(var(--tl-leg-extra, 0px), 8px)); }
+#panel .journey-leg__summary, #panel .journey-leg__time { font-size: .75rem; color: oklch(var(--bc) / .55); }
+#panel .journey-leg__verb { font-weight: 500; }
+#panel .visit-row__title { font-size: 1rem; font-weight: 650; line-height: 1.25; }
+#panel .visit-row__duration { font-size: .8rem; font-weight: 600; }
+#panel .visit-row { min-height: 44px; align-items: center; padding-left: 10px; padding-right: 10px; box-shadow: inset 0 -1px 0 oklch(var(--bc) / .05); }
+#panel .journey-leg { box-shadow: inset 0 -1px 0 oklch(var(--bc) / .035); }
+#panel .timeline-entry--journey { padding-left: 10px; padding-right: 10px; }
+#panel .visit-row--subdued { opacity: 1; }
+#panel .visit-row--subdued .visit-status-dot { background: oklch(var(--b1)); box-shadow: inset 0 0 0 2px #f59e0b, 0 0 0 2px oklch(var(--b1)); width: 11px; height: 11px; }
+#panel .visit-tag { display: none; }
+/* the detail of a stop is on the stop you opened */
+#panel .visit-row:not(.visit-row--selected) :is(.visit-row__stats, .visit-row__points, .visit-row__address, .group-chip) { display: none; }
+#panel .visit-row:not(.visit-row--selected) .visit-row__meta:not(:has(.tz-local)) { display: none; }
+/* search, tags and the day's tools: behind the button */
+#panel[data-tools="off"] :is(.timeline-rail, .timeline-day-header__actions, .timeline-day-modes, .timeline-day-footer) { display: none; }
+#panel[data-tools="on"] #panel-size { background: oklch(var(--p) / .14); color: oklch(var(--p)); }
+
+/* Classic's header: no title, just the way out and the tools button */
+#panel.timeline-expanded #panel-title { display: none; }
+@media (min-width: 769px) {
+  html:not(.sheet-ui) #panel .panel-header { padding-block: 6px; }
+}
+
+/* ---------- "Full day": back from the playhead to the view a day opens on (only once the seekbar has been used) ---------- */
+.replay-day-nav .replay-overview { display: none; align-items: center; gap: 4px; width: auto; height: 24px; padding: 0 .6rem 0 .5rem; border: 0; border-radius: 9999px; background: oklch(var(--p) / .12); color: oklch(var(--p)); font: inherit; font-size: .72rem; font-weight: 700; white-space: nowrap; cursor: pointer; flex: none; touch-action: manipulation; }
+.replay-day-nav .replay-overview:hover:not(:disabled) { background: oklch(var(--p) / .2); }
+.replay-panel:not(.replay-panel--idle) .replay-day-nav .replay-overview, .replay-panel--range .replay-day-nav .replay-overview { display: inline-flex; } /* with several days it is always there: the map may have been moved off the period at rest too */
+@media (max-width: 768px) {
+  /* with the timeline up the day line is hidden, but the way back to the whole day stays */
+  html.sheet-ui #map-wrap:not([data-sheet="mini"]) .replay-panel:not(.replay-panel--idle) .replay-controls-row { display: flex; justify-content: center; }
+  html.sheet-ui #map-wrap:not([data-sheet="mini"]) .replay-panel:not(.replay-panel--idle) .replay-day-nav > :not(.replay-day-info) { display: none; }
+  html.sheet-ui #map-wrap:not([data-sheet="mini"]) .replay-panel:not(.replay-panel--idle) .replay-day-info > :not(.replay-overview) { display: none; }
+}
+
+/* ---------- one seekbar: the same strip, readout and controls in Classic, Dock and on a phone ----------
+   The strip is the bar: a slim track with a dot for a playhead, the play button at its left. Above it a readout line: the day, and
+   where the playhead is (or, while nothing is picked, the totals). Back, forward, speed and the rest appear there only when they
+   apply: forward and back once there is a playhead, speed and follow while it plays. (On a phone they sit at the top of the timeline.) */
+html[data-bar] .replay-scrubber-track { height: 30px; overflow: visible; }
+html[data-bar] .replay-seg-layer, html[data-bar] .replay-density-container { overflow: hidden; border-radius: 5px; }
+html[data-bar] .replay-scrubber { top: 0; height: 100%; }
+html[data-bar] .replay-head { top: 0; bottom: 0; background: transparent; box-shadow: none; }
+html[data-bar] .replay-head::before { top: 50%; width: 20px; height: 20px; margin: -10px 0 0 -10px; border-radius: 9999px; background: var(--head); box-shadow: 0 0 0 2.5px #fff, 0 0 0 4px rgb(0 0 0 / .22), 0 2px 6px rgb(0 0 0 / .4); filter: none; }
+html[data-bar] .replay-head::after { display: none; }
+html[data-bar] .replay-scrubber-wrapper { display: flex; align-items: center; gap: 10px; margin-top: 0; }
+html[data-bar] .replay-scrubber-wrapper > .replay-play-btn { width: 30px; height: 30px; flex: none; }
+html[data-bar] .replay-scrubber-wrapper > .replay-play-btn svg { width: 15px; height: 15px; }
+html[data-bar] .replay-tl-btn { display: none !important; }
+html[data-bar] .replay-totals { display: none; font-size: .75rem; color: oklch(var(--bc) / .55); }
+html[data-bar] .replay-panel--idle .replay-totals { display: inline; }
+
+/* what applies, when */
+html[data-bar] #map-wrap:has(.replay-panel--idle) .replay-action-controls { display: none !important; }
+html[data-bar] #map-wrap:not(:has(.replay-panel--playing)) :is(#replay-speed, #replay-follow) { display: none !important; }
+
+@media (min-width: 769px) {
+  html[data-bar] .replay-controls-row > .replay-action-controls { display: flex; align-items: center; gap: 6px; flex: none; margin: 0; }
+  html[data-bar] #sheet-controls { display: none; }
+  /* the date is in the top bar and the timeline's header; the seekbar says it only when nothing else does */
+  html[data-bar][data-range="0"] #map.panel-timeline-expanded ~ .replay-dock .replay-day-info > :is(.replay-day-display, .replay-day-count) { display: none; }
+
+  /* Classic: the bar rides the foot of the map beside the card, on the same bottom edge */
+  html:not(.sheet-ui) #map-wrap { --dock-off: 12px; }
+  html:not(.sheet-ui) .replay-dock, html:not(.sheet-ui) .replay-dock:has(.replay-panel:not(.hidden)) { left: max(12px, calc(var(--dock) + 2px)); right: 12px; width: auto; margin: 0; bottom: var(--dock-off); }
+  html:not(.sheet-ui) .replay-dock .replay-panel { position: relative; inset: auto; display: flex; flex-direction: column; padding: 8px 10px 9px; border: 1px solid oklch(var(--bc) / .12); border-radius: 14px; box-shadow: 0 6px 22px rgb(0 0 0 / .22); }
+  .replay-dock:has(.replay-panel:not(.hidden)) .map-range-statistics { display: none !important; }
+  html[data-bar="always"] .replay-dock .map-range-statistics, html[data-bar="always"] #btn-replay, html[data-bar="always"] #tool-replay { display: none !important; }
+  html[data-bar] .maplibregl-ctrl-scale { display: none; }
+  html:not(.sheet-ui) #map-wrap:has(#replay-dock.open) .maplibregl-ctrl-bottom-right { margin-bottom: calc(var(--dock-h, 64px) + var(--dock-off, 12px) + 12px); }
+}
+@media (max-width: 768px) {
+  /* the play button takes the place of the strip's 00:00 */
+  html[data-bar] .replay-play-btn + .replay-time-label { display: none; }
+  /* nothing picked: no controls row at the top of the timeline */
+  html.sheet-ui #map-wrap:has(.replay-panel--idle) #sheet-controls { display: none; }
+}
+
+/* ---------- the strip runs the whole width: no 00:00 / 23:59, so the day tabs line up with it ---------- */
+html[data-bar] .replay-time-label { display: none !important; }
+html[data-bar] .replay-day-segments { margin-left: 40px; } /* the play button (30px) and the gap beside it */
+
+/* "Full day" is "Full period" when several days are shown */
+.replay-overview .ov-period, html[data-range="1"] .replay-overview .ov-day { display: none; }
+html[data-range="1"] .replay-overview .ov-period { display: inline; }
+
+/* ---------- the timeline sits closer to the card's edges ---------- */
+#panel.timeline-expanded .panel-body { padding-left: 12px; padding-right: 12px; }
+/* the feed's own -24px margin was made for a 24px body padding: with 12px it pushed the column 8px past the card, which is the scrollbar along the bottom */
+#panel.timeline-expanded .tab-content[data-tab-content="timeline-feed"] { margin-left: -12px; margin-right: -12px; padding-left: 4px; padding-right: 4px; }
+#panel.timeline-expanded .panel-body { overflow-x: hidden; }
+#panel.timeline-expanded .timeline-tab-content { padding-left: 4px; padding-right: 4px; }
+#panel.timeline-expanded .timeline-day-header { padding-left: 4px; padding-right: 4px; }
+#panel .visit-row, #panel .timeline-entry--journey { padding-left: 8px; padding-right: 8px; }
+
+/* ======================================================================
+   QA fixes (Dec 2026)
+   ====================================================================== */
+
+/* the loading badge sits below the period bar, never over the Now button */
+.map-progress-badge { top: 60px; }
+
+/* toasts: never wider than the screen, above the seekbar on the map (not under it), above the dock in z-order */
+#flash-stack { z-index: 10020; max-width: calc(100vw - 2rem); }
+.flash { max-width: min(24rem, calc(100vw - 2rem)); }
+body:has(#page-map:not([hidden])) #flash-stack { bottom: calc(var(--dock-h, 0px) + 36px + env(safe-area-inset-bottom)); }
+/* a tall dialog fits the visible viewport on phones (100vh is the large one on iOS) */
+.modal-box { max-height: calc(100dvh - 4rem); }
+
+/* the map's attribution follows a dark theme */
+html[data-theme="dawarich-dark"] .maplibregl-ctrl-attrib, #map.map-dark .maplibregl-ctrl-attrib { background: oklch(var(--b1) / .8); color: oklch(var(--bc) / .75); }
+html[data-theme="dawarich-dark"] .maplibregl-ctrl-attrib a, #map.map-dark .maplibregl-ctrl-attrib a { color: oklch(var(--bc) / .85); }
+html[data-theme="dawarich-dark"] .maplibregl-ctrl-attrib-button, #map.map-dark .maplibregl-ctrl-attrib-button { filter: invert(1); }
+
+/* layer tiles: on and off tell apart without relying on a faint tint (an accent ring and a coloured icon) */
+.layer-tile .layer-tile__icon { opacity: .55; }
+.layer-tile:has(.layer-tile__input:checked) { box-shadow: inset 0 0 0 2px oklch(var(--p)); }
+.layer-tile:has(.layer-tile__input:checked) .layer-tile__icon { color: oklch(var(--p)); opacity: 1; }
+.layer-tile:has(.layer-tile__input:checked) .layer-tile__label { font-weight: 600; }
+
+/* the seekbar's header line: the name of the place gets room before the extra detail does */
+@media (min-width: 769px) {
+  html[data-bar] .replay-time-block > #replay-what { flex: 1 1 auto; min-width: 5rem; max-width: max-content; }
+  html[data-bar] .replay-time-block > #replay-extra { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+}
+.replay-point-counter { white-space: nowrap; }
+
+/* the visit editor's nearby places are part of the editor, not a second scroll area inside the list */
+.visit-row__editor .visit-editor__suggestions { max-height: none; overflow: visible; }
+
+/* times never break between the hour and AM/PM */
+.journey-leg__time, .visit-row__time, .gap-leg__time { white-space: nowrap; }
+
+/* a day of a period with nothing recorded: a quiet line, not a day to open */
+.timeline-diary-day--empty .timeline-diary-head { cursor: default; opacity: .62; }
+.timeline-diary-day--empty .timeline-diary-head:hover { background: none; }
+
+/* the calendar's one-line hint */
+.period-picker__hint { margin: .25rem .25rem 0; font-size: .72rem; color: oklch(var(--bc) / .6); line-height: 1.3; }
+
+/* the replay clock on a phone, beside the day and above the open timeline */
+#replay-day-clock, #sheet-clock { display: none; }
+@media (max-width: 768px) {
+  html.sheet-ui #replay-day-clock:not(:empty) { display: inline; margin-left: .35rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+  html.sheet-ui #replay-day-clock:not(:empty)::before { content: "· "; font-weight: 400; opacity: .6; }
+  html.sheet-ui #sheet-clock:not(:empty) { display: inline-flex; align-items: center; margin-left: auto; padding: 0 .35rem; font-size: .8rem; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  html.sheet-ui .replay-day-display { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  html.sheet-ui .replay-day-info { min-width: 0; overflow: hidden; }
+}
+
+/* ---- phone: the tools a stop and a day need, without hover ---- */
+/* the selected stop shows ✎ (rename, confirm, merge, notes, places) */
+html[data-dl="phone"] #panel.tl-sheet .visit-row--selected .visit-edit-btn { display: inline-flex; opacity: 1; width: 32px; height: 32px; align-items: center; justify-content: center; }
+html[data-dl="phone"] #panel.tl-sheet .visit-row--selected .visit-edit-btn svg { width: 16px; height: 16px; }
+/* the day's tools: select, day note, add a place */
+html[data-dl="phone"] #panel.tl-sheet .timeline-day-header__actions { display: flex; gap: 2px; }
+html[data-dl="phone"] #panel.tl-sheet .timeline-day-header__actions .timeline-day-action { width: 36px; height: 36px; }
+/* an open journey keeps its tools: show its points, replay, delete, and correct how it was made */
+html[data-dl="phone"] #panel.tl-sheet :is(.track-info-actions, .track-info-segments) { display: flex; }
+html[data-dl="phone"] #panel.tl-sheet .track-info-segments { display: block; }
+/* and one line of what the day added up to */
+html[data-dl="phone"] #panel.tl-sheet[data-tl="full"] .timeline-day-header__summary { display: -webkit-box; }
+
+/* ---- phone: the bottom of the Layers and Search panels clears the seekbar ---- */
+html[data-dl="phone"] #panel:not(.tl-sheet) .panel-body { padding-bottom: calc(var(--dock-h, 80px) + 40px + env(safe-area-inset-bottom)); }
+
+/* ---- phone: touch targets of at least about 40 px ---- */
+@media (max-width: 768px) {
+  html.sheet-ui #panel.tl-sheet .timeline-day-header__nav .btn { width: 40px; height: 36px; }
+  html.sheet-ui .sheet-controls .replay-play-btn { min-width: 40px; min-height: 40px; }
+  html.sheet-ui .sheet-controls :is(.replay-step-btn, .replay-speed-btn) { min-height: 36px; min-width: 36px; }
+  html.sheet-ui #replay-overview { min-height: 34px; }
+  html.sheet-ui .day-note .link-btn { padding: .5rem .6rem; margin: -.5rem -.4rem; }
+  html.sheet-ui .maplibregl-ctrl-group button { width: 36px; height: 36px; }
+  /* iOS zooms into any field under 16 px when it is focused */
+  .period-picker__times input { font-size: 16px; }
+}
+
+/* ---- iOS home-screen app: the open timeline clears the safe area under the seekbar too ---- */
+html.sheet-ui #panel.tl-sheet { bottom: calc(var(--dock-h, 64px) + var(--dock-off) + var(--gap) + env(safe-area-inset-bottom)); }
+html.sheet-ui #panel.tl-sheet[data-tl="full"] { --sheet-h: calc(100% - var(--dock-h, 64px) - var(--dock-off) - var(--gap) - var(--top-gap, 34px) - env(safe-area-inset-bottom)); }
+
+
+/* ======================================================================
+   Phone: the date bar with its arrows, and the full timeline as a screen of its own (Dec 2026)
+   ====================================================================== */
+@media (max-width: 768px) {
+  /* back / date / forward / now, along the top of the map: the arrows are back beside the date */
+  html .map-period .map-period__step { display: block; }
+  .map-period { gap: 4px; max-width: calc(100% - 56px - 54px); }
+  .map-period .map-period__button { padding-inline: 8px; }
+  .map-period .map-period__button--square { width: 36px; padding: 0; }
+  .map-period #period-cal-icon { display: none; } /* the chevron says it opens; the date gets the room */
+
+  /* the timeline's own arrows and the seekbar's are gone: the date bar steps the day */
+  html.sheet-ui #panel.tl-sheet .timeline-day-header__nav .btn,
+  html.sheet-ui #panel.tl-sheet .range-step { display: none; }
+
+  /* half: the stops and nothing to manage them with */
+  html[data-dl="phone"] #panel.tl-sheet[data-tl="half"] .timeline-day-header__actions { display: none; }
+
+  /* the tab's chevrons are easy to hit */
+  html.sheet-ui #seek-tl, html.sheet-ui #seek-size { min-width: 44px; }
+
+  /* full: the timeline takes the whole screen under the top bar, over the map, its buttons and the seekbar. The date bar
+     rides along its top (the same one, with the same buttons), a chevron at the other end folds it back to half, and
+     the tools of the day (select, note, add a place) sit in the first row of the list. */
+  html.sheet-ui #panel.tl-sheet[data-tl="full"] { top: 0; bottom: 0; left: 0; width: 100%; height: auto; max-height: none; border: 0; border-radius: 0; box-shadow: none; transform: none; z-index: 10005; padding-bottom: env(safe-area-inset-bottom); }
+  html.sheet-ui #map-wrap[data-sheet="full"] .map-period { z-index: 10010; left: 8px; max-width: calc(100% - 8px - 56px); }
+  html.sheet-ui #map-wrap[data-sheet="full"] :is(.map-button-cluster, .pull-tab, .seek-pill) { display: none; }
+  html.sheet-ui #panel.tl-sheet[data-tl="full"] .panel-header { padding: 54px 10px 4px; }
+  html.sheet-ui #panel.tl-sheet[data-tl="full"] .panel-header > #panel-close { display: grid; place-items: center; position: absolute; top: 8px; right: 8px; width: 36px; height: 36px; min-height: 0; padding: 0; border: 1px solid oklch(var(--bc) / .15); border-radius: 8px; background: oklch(var(--b1)); color: oklch(var(--bc) / .75); touch-action: manipulation; }
+  html.sheet-ui #panel.tl-sheet[data-tl="full"] .panel-header > #panel-close:active { background: oklch(var(--bc) / .1); }
+  html.sheet-ui #panel.tl-sheet[data-tl="full"] .panel-header > #panel-close svg { width: 20px; height: 20px; }
+
+  /* the day's first row: its tools, and what the day came to; the date is in the bar above, so the list's own date goes */
+  html.sheet-ui #panel.tl-sheet[data-tl="full"] .timeline-day-header { display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 8px; position: sticky; top: 0; z-index: 2; padding: 2px 10px 6px; background: oklch(var(--b1)); }
+  html.sheet-ui #panel.tl-sheet[data-tl="full"] .timeline-day-header__nav { display: none; }
+  html.sheet-ui #panel.tl-sheet[data-tl="full"] .timeline-day-header__top { flex: none; padding-inline: 0; }
+  html[data-dl="phone"] #panel.tl-sheet[data-tl="full"] .timeline-day-header__summary { flex: 1 1 auto; min-width: 0; text-align: right; }
+  html.sheet-ui #panel.tl-sheet[data-tl="full"] .timeline-range-head { height: auto; }
+  html.sheet-ui #panel.tl-sheet[data-tl="full"] .timeline-range-head > .min-w-0 { position: static; height: auto; padding: 2px 10px 6px; }
+  html.sheet-ui #panel.tl-sheet[data-tl="full"] .timeline-range-head > .min-w-0 > .font-semibold { display: none; }
+}
+
+/* the map's button bar stays put when the timeline is open (the open-panel rule moved it 4px to the right) */
+@media (max-width: 640px) {
+  .maps-maplibre-container.panel-open ~ .map-button-cluster,
+  .maps-maplibre-container.panel-timeline-expanded ~ .map-button-cluster { left: 8px; }
 }

@@ -549,3 +549,25 @@ func TestEditsTripsStats(t *testing.T) {
 		t.Fatalf("stats places: %+v shares %+v", stats.Places, stats.Shares)
 	}
 }
+
+// Someone home since last night is home since last night, not since the midnight the day is cut at.
+func TestPersonStatusSinceReachesBackThroughMidnight(t *testing.T) {
+	st := newStore(t)
+	loc, _ := time.LoadLocation("Europe/Berlin")
+	day := time.Date(2026, 6, 2, 0, 0, 0, 0, loc)
+	first := day.Add(-3 * time.Hour) // 9 PM the evening before
+	in, _ := st.NewInserter()
+	for m := 0; m <= 8*60; m += 10 {
+		a := 10.0
+		in.Add(Point{TS: first.Add(time.Duration(m) * time.Minute).Unix(), Lat: 52.52, Lon: 13.405, Acc: &a, Source: "person.test"})
+	}
+	in.Close()
+	st.CreateUser("Test", "person.test", "")
+	u, _ := st.User(1)
+	zones := []Zone{{ID: "zone.home", Name: "Home", Lat: 52.52, Lon: 13.405, RadiusM: 100}}
+	calc := newStatusCalc(st, &Config{Timeline: defaultTimeline}, func() []Zone { return zones }, nil)
+	got := calc.compute(*u, loc, day.Add(3*time.Hour))
+	if got.Place != "Home" || got.PlaceSince != first.Unix() {
+		t.Fatalf("place %q since %v, want Home since %v", got.Place, time.Unix(got.PlaceSince, 0).In(loc), first)
+	}
+}

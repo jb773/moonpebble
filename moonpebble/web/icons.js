@@ -1,5 +1,7 @@
 // Lucide icons (ISC license, https://lucide.dev), the icon set Dawarich uses.
 export const ICONS = {
+"locate": "<line x1=\"2\" x2=\"5\" y1=\"12\" y2=\"12\" /> <line x1=\"19\" x2=\"22\" y1=\"12\" y2=\"12\" /> <line x1=\"12\" x2=\"12\" y1=\"2\" y2=\"5\" /> <line x1=\"12\" x2=\"12\" y1=\"19\" y2=\"22\" /> <circle cx=\"12\" cy=\"12\" r=\"7\" />",
+"square-dashed-mouse-pointer": "<path d=\"M12.034 12.681a.498.498 0 0 1 .647-.647l9 3.5a.5.5 0 0 1-.033.943l-3.444 1.068a1 1 0 0 0-.66.66l-1.067 3.443a.5.5 0 0 1-.943.033z\" /> <path d=\"M5 3a2 2 0 0 0-2 2\" /> <path d=\"M19 3a2 2 0 0 1 2 2\" /> <path d=\"M5 21a2 2 0 0 1-2-2\" /> <path d=\"M9 3h1\" /> <path d=\"M9 21h2\" /> <path d=\"M14 3h1\" /> <path d=\"M3 9v1\" /> <path d=\"M21 9v2\" /> <path d=\"M3 14v1\" />",
 "maximize-2": "<path d=\"M15 3h6v6\" /> <path d=\"m21 3-7 7\" /> <path d=\"m3 21 7-7\" /> <path d=\"M9 21H3v-6\" />",
 "minimize-2": "<path d=\"m14 10 7-7\" /> <path d=\"M20 10h-6V4\" /> <path d=\"m3 21 7-7\" /> <path d=\"M4 14h6v6\" />",
 "dots-scattered": "<circle cx=\"5\" cy=\"17\" r=\"1.5\" fill=\"currentColor\"/><circle cx=\"9\" cy=\"9\" r=\"1.5\" fill=\"currentColor\"/><circle cx=\"13\" cy=\"15\" r=\"1.5\" fill=\"currentColor\"/><circle cx=\"17\" cy=\"6\" r=\"1.5\" fill=\"currentColor\"/><circle cx=\"19\" cy=\"17\" r=\"1.5\" fill=\"currentColor\"/>",

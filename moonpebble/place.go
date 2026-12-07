@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -84,6 +87,7 @@ type PlaceDetail struct {
 	List        []PlaceVisit   `json:"list"` // newest first
 	ListTotal   int            `json:"list_total"`
 	Pending     int            `json:"geocoding_pending"`
+	Stale       bool           `json:"stale,omitempty"` // the last answer, while a fresh one is worked out
 }
 
 // entryPlace names a stay the way the stats page does, falling back to its address.
@@ -335,7 +339,12 @@ func (s *Server) computePlace(u User, q placeQuery, from, to time.Time, openFrom
 		// Time there by weekday and hour, in the zone the days are kept in.
 		for t := e.Start; t < e.End; {
 			lt := time.Unix(t, 0).In(loc)
-			next := lt.Truncate(time.Hour).Add(time.Hour).Unix()
+			// The next hour on the local clock (Truncate works in absolute time, which is a half hour off in
+			// zones such as India's).
+			next := time.Date(lt.Year(), lt.Month(), lt.Day(), lt.Hour()+1, 0, 0, 0, loc).Unix()
+			if next <= t {
+				next = t + 3600
+			}
 			if next > e.End {
 				next = e.End
 			}
@@ -509,6 +518,55 @@ func stints(days map[string]*PlaceStint, places map[string]map[string]int64) []P
 	return out
 }
 
+// A place page is the same answer for everyone who asks for it, so it is kept like the stats (see swrCache).
+// Its visit list is nearly all of the payload, so the page asks for the newest few and fetches the rest on "Show more".
+var placeCache = newSWR[PlaceDetail](15*time.Second, 300)
+
+func (s *Server) cachedPlace(u User, pq placeQuery, from, to time.Time, openFrom, openTo bool) (PlaceDetail, bool) {
+	// An open end moves with the clock; it must not make every request a different key.
+	f, t := from.Unix(), to.Unix()
+	if openFrom {
+		f = 0
+	}
+	if openTo {
+		t = 0
+	}
+	key := fmt.Sprintf("%d|%q|%q|%q|%q|%d|%d", u.ID, pq.place, pq.group, pq.country, pq.city, f, t)
+	return placeCache.get(key, func() PlaceDetail { return s.computePlace(u, pq, from, to, openFrom, openTo) })
+}
+
+// warmPlaces has the pages people open most ready: each person's top places and groups, all time.
+func (s *Server) warmPlaces(ctx context.Context) {
+	users, err := s.st.Users()
+	if err != nil {
+		return
+	}
+	loc := s.locNow()
+	from, to := time.Date(1970, 1, 1, 0, 0, 0, 0, loc), time.Now().In(loc).AddDate(0, 0, 1)
+	for _, u := range users {
+		st := s.cachedStats(u, 0)
+		var qs []placeQuery
+		for i, p := range st.Places {
+			if i >= 5 {
+				break
+			}
+			qs = append(qs, placeQuery{place: p.Name})
+		}
+		for i, g := range st.Groups {
+			if i >= 3 {
+				break
+			}
+			qs = append(qs, placeQuery{group: g.Name})
+		}
+		for _, q := range qs {
+			if ctx.Err() != nil {
+				return
+			}
+			s.cachedPlace(u, q, from, to, true, true)
+		}
+	}
+}
+
 func (s *Server) handlePlace(w http.ResponseWriter, r *http.Request) {
 	u := s.userParam(r)
 	if u == nil {
@@ -528,6 +586,27 @@ func (s *Server) handlePlace(w http.ResponseWriter, r *http.Request) {
 	}
 	from, okFrom := day(q.Get("from"))
 	to, okTo := day(q.Get("to"))
+	if (q.Get("from") != "" && !okFrom) || (q.Get("to") != "" && !okTo) {
+		httpErr(w, 400, fmt.Errorf("from and to must be dates (YYYY-MM-DD)"))
+		return
+	}
+	if okFrom && okTo && to.Before(from) {
+		httpErr(w, 400, fmt.Errorf("from must not be after to"))
+		return
+	}
+	if l := q.Get("list"); l != "" {
+		if n, err := strconv.Atoi(l); err != nil || n < 0 {
+			httpErr(w, 400, fmt.Errorf("list must be a number of visits"))
+			return
+		}
+	}
+	// A name nobody has been to is answered at once, not after working through every day.
+	if !s.knownPlaceName(*u, pq) {
+		// The usual empty page (no visits), without working through every day for nothing.
+		empty := time.Date(1970, 1, 1, 0, 0, 0, 0, loc)
+		writeJSON(w, s.computePlace(*u, pq, empty, empty, false, false))
+		return
+	}
 	if okTo {
 		to = to.AddDate(0, 0, 1) // the last day is included
 	}
@@ -537,5 +616,62 @@ func (s *Server) handlePlace(w http.ResponseWriter, r *http.Request) {
 	if !okTo {
 		to = time.Now().In(loc).AddDate(0, 0, 1)
 	}
-	writeJSON(w, s.computePlace(*u, pq, from, to, !okFrom, !okTo))
+	pd, stale := s.cachedPlace(*u, pq, from, to, !okFrom, !okTo)
+	pd.Stale = stale
+	// list=N sends only the newest N visits (list_total still says how many there are).
+	if n, err := strconv.Atoi(q.Get("list")); err == nil && n >= 0 && n < len(pd.List) {
+		pd.List = pd.List[:n]
+	}
+	writeJSON(w, pd)
+}
+
+// knownPlaceName reports whether a place page's name is one that can have visits: a named place or zone, a
+// group, a name on the person's stats page, or an address, city or country some stop was ever looked up as
+// (the address cache). All cheap lookups; it only says no for names that appear nowhere.
+func (s *Server) knownPlaceName(u User, pq placeQuery) bool {
+	eq := strings.EqualFold
+	if pq.place != "" {
+		if eq(pq.place, "Unknown place") {
+			return true
+		}
+		for _, z := range s.allZones() {
+			if eq(z.Name, pq.place) || z.ID == pq.place {
+				return true
+			}
+		}
+	}
+	if pq.group != "" {
+		if eq(pq.group, "home") {
+			return true // Home Assistant's home zone is always in the Home group
+		}
+		for _, g := range s.st.GroupNames() {
+			if eq(g, pq.group) {
+				return true
+			}
+		}
+	}
+	if st, ok := statsCache.peek(fmt.Sprintf("%d|%d", u.ID, 0)); ok {
+		for _, p := range st.Places {
+			if pq.place != "" && eq(p.Name, pq.place) {
+				return true
+			}
+		}
+		for _, c := range st.Country {
+			if pq.country != "" && eq(c.Name, pq.country) {
+				return true
+			}
+		}
+		for _, c := range st.Cities {
+			if pq.city != "" && eq(c.Name, pq.city) {
+				return true
+			}
+		}
+	}
+	inCache := func(field, v string) bool {
+		b, _ := json.Marshal(v) // the cache holds JSON: look for the field spelled the same way
+		var one int
+		return s.st.db.QueryRow(`SELECT 1 FROM geocache WHERE instr(lower(data), lower(?)) > 0 LIMIT 1`, `"`+field+`":`+string(b)).Scan(&one) == nil
+	}
+	return (pq.place != "" && inCache("label", pq.place)) || (pq.country != "" && inCache("country", pq.country)) ||
+		(pq.city != "" && inCache("city", pq.city))
 }

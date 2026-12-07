@@ -24,7 +24,7 @@ import (
 //go:embed web
 var webFS embed.FS
 
-var version = "0.4.1"
+var version = "0.5.0"
 
 // Same Protomaps vector tiles Dawarich uses by default. TILE_URL may point
 // at other Protomaps-schema vector tiles ({z}/{x}/{y}.mvt|.pbf) or at any
@@ -223,7 +223,6 @@ func main() {
 
 	geo := NewGeocoder(cfg, st)
 	go geo.Run(ctx)
-	log.Printf("geocoder: %s", geo.Provider())
 	rep := NewReporter(ha, st, cfg, geo)
 	if ha != nil && rep != nil {
 		ha.OnPoint = func(string) { rep.Kick() }
@@ -237,6 +236,7 @@ func main() {
 	}
 	server.loadProcessing()
 	server.loadApp()
+	log.Printf("geocoder: %s", geo.Provider()) // after the stored settings, which may choose another one
 	if ha != nil {
 		ha.OnConfig = func() { server.applyApp(server.app()) }
 	}

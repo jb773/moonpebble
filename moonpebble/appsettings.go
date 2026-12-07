@@ -85,9 +85,14 @@ func (s *Server) resolveUnit(choice string) string {
 	if u := s.ha.UnitSystem(); u != "" {
 		return u
 	}
-	name := ""
-	if s.cfg.Loc != nil {
+	// The zone the app works in: Home Assistant's, else the one chosen in Settings (or TZ), else the
+	// machine's own. time.Local is called "Local", which says nothing: its real name is looked up.
+	name := s.cfg.TZ
+	if name == "" && s.cfg.Loc != nil {
 		name = s.cfg.Loc.String()
+	}
+	if name == "Local" || name == "" {
+		name = localZoneName()
 	}
 	if l := s.ha.Location(); l != nil {
 		name = l.String() // the zone Home Assistant is set to
@@ -98,6 +103,20 @@ func (s *Server) resolveUnit(choice string) string {
 		}
 	}
 	return "km"
+}
+
+// localZoneName is the IANA name of the machine's zone when it can be found (TZ, or /etc/localtime's link
+// target on Linux), else "".
+func localZoneName() string {
+	if tz := os.Getenv("TZ"); tz != "" {
+		return tz
+	}
+	if target, err := os.Readlink("/etc/localtime"); err == nil {
+		if i := strings.Index(target, "zoneinfo/"); i >= 0 {
+			return target[i+len("zoneinfo/"):]
+		}
+	}
+	return ""
 }
 
 func (s *Server) app() AppSettings {
@@ -183,8 +202,7 @@ func (s *Server) handlePutApp(w http.ResponseWriter, r *http.Request) {
 		Reset bool `json:"reset"`
 	}
 	in.AppSettings = s.app()
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		httpErr(w, 400, err)
+	if !decodeJSON(w, r, &in, 0) {
 		return
 	}
 	a := in.AppSettings

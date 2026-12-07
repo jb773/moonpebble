@@ -2,13 +2,20 @@
 // Integrations). What Dawarich has for accounts, e-mail, billing, family and
 // photo services is not here; Home Assistant takes the place of Integrations.
 import { themeMode, setThemeMode, resolveTheme } from "./theme.js"
-import { $, $$, api, esc, icon, S, store, toast, setupFormatters, MODES, DATE_FORMATS, formatDate, len, lenUnit, lenFromM, lenToM, unit, FONTS, applyChrome } from "./util.js"
+import { $, $$, api, esc, icon, S, store, toast, setupFormatters, MODES, DATE_FORMATS, formatDate, len, lenUnit, lenFromM, lenToM, unit, FONTS, applyChrome, isMi, speedUnit } from "./util.js"
 
-const TABS = { general: "General", processing: "Data processing", "home-assistant": "Home Assistant", services: "Services" }
+const TABS = { general: "General", processing: "Data processing", "home-assistant": "Home Assistant", services: "Services", sensors: "Sensors" }
 const ALIASES = { integrations: "home-assistant", ha: "home-assistant" } // where these used to be
 let tab = "general"
 
+// Settings → Services shows how address lookups are going, refreshed every few seconds while it is open. One
+// timer for the module: a new render, leaving the tab or leaving Settings stops it (the page is only hidden).
+let geoTimer = null
+const stopGeo = () => { clearInterval(geoTimer); geoTimer = null }
+window.addEventListener("hashchange", () => { if (!/^#settings\/services/.test(location.hash)) stopGeo() })
+
 export async function renderSettingsPage(which = tab) {
+  stopGeo()
   which = ALIASES[which] || which
   tab = TABS[which] ? which : "general"
   const root = $("#page-settings")
@@ -22,6 +29,7 @@ export async function renderSettingsPage(which = tab) {
     if (tab === "general") await general(body)
     else if (tab === "processing") await processing(body)
     else if (tab === "services") await services(body)
+    else if (tab === "sensors") await sensors(body)
     else await homeAssistant(body)
   } catch (e) { body.innerHTML = `<div class="card"><p class="text-error">${esc(e.message)}</p></div>` }
 }
@@ -164,6 +172,21 @@ const field = (key, label, v, o = {}) => {
 }
 const toggle = (key, label, on, hint, dis) => `<label class="toggle-row toggle-row--split"><span><span class="label-text font-medium">${label}</span>${hint ? `<small>${hint}</small>` : ""}</span><input type="checkbox" class="toggle toggle-primary toggle-sm" data-k="${key}" ${on ? "checked" : ""} ${dis ? "disabled" : ""}></label>`
 
+const selectField = (key, label, v, opts, o = {}) => `<label class="form-control settings-field"><span class="label-text font-medium">${label}</span>
+  <select class="select select-sm select-bordered" data-k="${key}" style="max-width:20rem" ${o.disabled ? "disabled" : ""}>${opts.map(([val, text]) => `<option value="${esc(val)}" ${val === v ? "selected" : ""}>${esc(text)}</option>`).join("")}</select>
+  ${o.hint ? `<small class="muted">${o.hint}</small>` : ""}</label>`
+
+// What the stored speeds turned out to be, so nobody has to guess the unit.
+const speedCheckNote = (c) => {
+  if (!c.points) return `<p class="hint">No points in the last ${c.days} days to check.</p>`
+  const pct = Math.round((c.with_speed / c.points) * 100)
+  let unit
+  if (!c.with_speed) unit = "None of them carry a speed, so speed is worked out from positions alone."
+  else if (c.detected) unit = `Their speed looks like <strong>${esc(c.detected)}</strong> (stored speed ÷ speed from positions ≈ ${c.ratio.toFixed(2)}, over ${c.compared} moving points).`
+  else unit = c.compared < 20 ? `Too few moving points with a speed (${c.compared}) to tell the unit yet.` : `The unit is unclear (stored ÷ position speed ≈ ${c.ratio.toFixed(2)}): set it below.`
+  return `<p class="hint">Last ${c.days} days: ${c.points} points, ${c.with_speed} with a speed (${pct}%), ${c.with_activity} with a phone activity. ${unit}</p>`
+}
+
 async function processing(body) {
   const admin = S.me?.is_admin
   const r = await api("api/settings/processing")
@@ -193,6 +216,14 @@ async function processing(body) {
     <div class="settings-fields">${field("gps_accuracy_threshold", "Accuracy threshold", v.gps_accuracy_threshold, { min: 50, max: 1000, len: true, disabled: dis })}</div>`)}
   ${section("chart-column", "City statistics", `
     <div class="settings-fields">${field("min_minutes_spent_in_city", "Min minutes in city", v.min_minutes_spent_in_city, { min: 0, max: 1440, unit: "min", disabled: dis, hint: "How long you must stay in a city, in a day, for it to count in Stats." })}</div>`)}
+  ${section("gauge", "Speed and activity", `
+    ${speedCheckNote(r.speed_check)}
+    <div class="settings-fields">
+      ${selectField("speed_source", "Speed used to tell modes apart", v.speed_source, [["auto", "Automatic: reported speed, checked against positions"], ["reported", "Reported speed whenever there is one"], ["derived", "From positions only, ignore reported speed"]], { disabled: dis, hint: "Home Assistant's companion app reports speed on the phone's device tracker; Moonpebble picks it up for new points. Use positions only if reported speeds look wrong." })}
+      ${selectField("speed_unit", "Unit of speeds already stored", v.speed_unit, [["auto", "Detect automatically"], ...r.speed_units.map((u) => [u, u])], { disabled: dis, hint: "Applies to all stored speeds, including imports. Leave on automatic unless the detected unit above is wrong or unclear." })}
+      ${selectField("ha_speed_unit", "Unit Home Assistant reports speed in", v.ha_speed_unit, r.speed_units.map((u) => [u, u]), { disabled: dis, hint: "The companion app reports metres per second. Speeds are converted to m/s as they are stored; this only changes new points." })}
+    </div>
+    ${toggle("use_activity_hints", "Use the phone's activity", v.use_activity_hints, "Walking, cycling or in-vehicle from the phone's activity sensor counts as a clue alongside speed.", dis)}`, "settings-wide")}
   ${section("car", "Transportation mode detection", `
     <p class="hint">Disabled modes won't be guessed for your trips. Modes you correct by hand stay as they are.</p>
     <div class="settings-modes">${modeBoxes}</div>`, "settings-wide")}
@@ -209,7 +240,7 @@ async function processing(body) {
     $$("[data-k]").forEach((el) => {
       const k = el.dataset.k
       if (k === "splitMin" || k === "splitMidnight") return
-      out[k] = el.type === "checkbox" ? el.checked : el.dataset.len ? Math.round(lenToM(Number(el.value))) : Number(el.value)
+      out[k] = el.tagName === "SELECT" ? el.value : el.type === "checkbox" ? el.checked : el.dataset.len ? Math.round(lenToM(Number(el.value))) : Number(el.value)
     })
     return out
   }
@@ -271,7 +302,7 @@ async function homeAssistant(body) {
   body.innerHTML = `<div class="settings-grid">
   ${section("house", "Home Assistant", `
     <p class="row-tight"><span class="status-badge ${up ? "status-badge--ok" : off ? "" : "status-badge--warn"}">${up ? "Connected" : off ? "Not configured" : "Disconnected"}</span>
-      <span class="muted text-sm">${off ? "Run Moonpebble as the Home Assistant add-on to connect." : `Recording ${(st.tracked || []).length} ${(st.tracked || []).length === 1 ? "person" : "people"} · sensors via ${esc({ mqtt: "MQTT", rest: "REST", off: "nothing" }[st.entities] || st.entities)}`}</span></p>
+      <span class="muted text-sm">${off ? "To connect, run Moonpebble as the Home Assistant add-on, or, standalone (Docker), set <code>HA_URL</code> and <code>HA_TOKEN</code> (a long-lived access token) and restart it." : `Recording ${(st.tracked || []).length} ${(st.tracked || []).length === 1 ? "person" : "people"} · sensors via ${esc({ mqtt: "MQTT", rest: "REST", off: "nothing" }[st.entities] || st.entities)}`}</span></p>
     ${off ? "" : `<div class="row-tight"><label class="row-tight">Import the last <input class="input input-sm" type="number" id="bf-days" min="1" max="3650" value="10" style="width:5rem"> days of history</label>
       <button class="btn btn-sm" id="bf-go" ${dis}>${icon("history", "w-4")} Import</button></div><p class="muted text-sm" id="bf-result"></p>`}`)}
   ${section("panel-left", "In the sidebar", `
@@ -294,7 +325,7 @@ async function homeAssistant(body) {
   ${section("map-pin", "Zones", `
     <datalist id="zone-groups">${groupList(inUse).map((g) => `<option value="${esc(g)}">`).join("")}</datalist>
     <p class="hint">Give a zone a group (Home, Work…) to count it with your other places. Switch it off to ignore it: positions are still recorded.</p>
-    ${zones.length ? `<ul class="zone-list">${zones.map((z) => `<li><label class="toggle-row toggle-row--split"><span><span class="label-text">${esc(z.name)}</span><small>${len(z.radius)}</small></span><span class="row-tight"><input class="input input-xs" list="zone-groups" data-zone-group="${esc(z.id)}" value="${esc(z.group || "")}" placeholder="Group" maxlength="40" aria-label="Group for ${esc(z.name)}" style="width:7rem" ${dis}><input type="checkbox" class="toggle toggle-sm" data-zone="${esc(z.id)}" ${z.ignored ? "" : "checked"} ${dis}></span></label></li>`).join("")}</ul>` : `<p class="muted">No zones.</p>`}`)}
+    ${zones.length ? `<ul class="zone-list">${zones.map((z, i) => `<li><div class="toggle-row toggle-row--split"><label for="zone-on-${i}"><span class="label-text">${esc(z.name)}</span><small>${len(z.radius)}</small></label><span class="row-tight"><input class="input input-xs" list="zone-groups" data-zone-group="${esc(z.id)}" value="${esc(z.group || "")}" placeholder="Group" maxlength="40" aria-label="Group for ${esc(z.name)}" style="width:7rem" ${dis}><input type="checkbox" class="toggle toggle-sm" id="zone-on-${i}" data-zone="${esc(z.id)}" ${z.ignored ? "" : "checked"} aria-label="Use the zone ${esc(z.name)}" ${dis}></span></div></li>`).join("")}</ul>` : `<p class="muted">No zones.</p>`}`)}
   </div>`
   const read = () => ({
     ...v,
@@ -375,7 +406,7 @@ async function services(body) {
     <label class="toggle-row toggle-row--split"><span><span class="label-text font-medium">Skip repeated positions</span><small>When a file has the same position again and again (a tracker that writes every 30 seconds), only the first and last of each still period are kept. Movement is never thinned. The default for the importer and the import folder.</small></span><input type="checkbox" class="toggle toggle-sm" id="a-thin" ${v.thin_imports ? "checked" : ""} ${dis}></label>`)}
   ${section("folder-open", "Folders", `
     <dl class="kv"><dt>Import folder</dt><dd>${S.cfg.watch_dir ? `<code>${esc(S.cfg.watch_dir)}</code>` : '<span class="muted">off</span>'}</dd></dl>
-    <label class="toggle-row toggle-row--split"><span><span class="label-text font-medium">Keep a copy as daily files</span><small>One GeoJSON file per person per day${app.export_dir_base ? ` in <code>${esc(app.export_dir_base)}</code>` : ""}. See <a href="#data/export">Export</a>.</small></span><input type="checkbox" class="toggle toggle-sm" id="a-export" ${v.export_to_share ? "checked" : ""} ${app.export_dir_base && admin ? "" : "disabled"}></label>`)}
+    <label class="toggle-row toggle-row--split"><span><span class="label-text font-medium">Keep a copy as daily files</span><small>One GeoJSON file per person per day${app.export_dir_base ? ` in <code>${esc(app.export_dir_base)}</code>. See <a href="#data/export">Export</a>.` : `. <b>No export folder is set up</b>, so this is off: as the Home Assistant add-on, turn on <b>Keep a copy of your data in the share folder</b> in its Configuration tab; standalone, set <code>EXPORT_DIR</code>.`}</small></span><input type="checkbox" class="toggle toggle-sm" id="a-export" ${v.export_to_share && app.export_dir_base ? "checked" : ""} ${app.export_dir_base && admin ? "" : "disabled"}></label>`)}
   </div>
   <div class="sticky-save"><span class="muted text-sm" id="a-status">${admin ? "" : "Only administrators can change these."}</span>
     <button class="btn btn-ghost btn-sm" id="a-reset" ${dis}>Reset to defaults</button>
@@ -383,15 +414,18 @@ async function services(body) {
   const read = () => ({
     ...v,
     geocoder: $("#a-geo").value, geocoder_url: $("#a-geo-url").value.trim(), geocoder_language: $("#a-geo-lang").value.trim(),
-    tile_url: $("#a-tiles").value.trim(), distance_unit: $("#a-unit").value, export_to_share: $("#a-export").checked, thin_imports: $("#a-thin").checked,
+    tile_url: $("#a-tiles").value.trim(), distance_unit: $("#a-unit").value, thin_imports: $("#a-thin").checked,
+    // With no export folder the switch is shown off and disabled; keep what is stored rather than overwrite it.
+    export_to_share: app.export_dir_base ? $("#a-export").checked : v.export_to_share,
   })
   // How lookups are going, refreshed while this page is open.
   const ago = (ts) => { const m = Math.round((Date.now() / 1000 - ts) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago` }
   const paintGeo = async () => {
     const el = $("#a-geo-state")
-    if (!el) return clearInterval(geoTimer)
+    if (!el || !el.isConnected || $("#page-settings").hidden) return stopGeo()
     try {
       const g = await api("api/geocode/status")
+      if (!el.isConnected) return
       const mins = g.retry_at ? Math.max(1, Math.round((g.retry_at * 1000 - Date.now()) / 60000)) : 0
       const why = /429/.test(g.error || "") ? "the service asked for a pause (rate limit)" : g.error
       el.className = "geo-state geo-state--" + g.state
@@ -404,7 +438,8 @@ async function services(body) {
       }[g.state] || ""
     } catch { el.textContent = "" }
   }
-  const geoTimer = setInterval(paintGeo, 4000)
+  stopGeo()
+  geoTimer = setInterval(paintGeo, 4000)
   paintGeo()
   $("#a-geo-retry").onclick = async () => {
     try { await api("api/geocode/retry", { method: "POST" }); toast("Trying again", "success"); paintGeo() } catch (e) { toast(e.message, "error") }
@@ -425,4 +460,115 @@ async function services(body) {
       out.innerHTML = r.ok ? `<span class="text-success">${icon("check", "w-4")} Works: ${esc(r.label)}</span>` : `<span class="text-error">${esc(r.error)}</span>`
     } catch (e) { out.innerHTML = `<span class="text-error">${esc(e.message)}</span>` }
   }
+}
+
+// ---------------------------------------------------------------- sensors
+// What each person's phone tells Home Assistant besides its position, live and as a log: for working out
+// why a trip got the mode it did.
+let sensorView = { user: 0, hours: 24, kinds: { fix: true, speed: true, activity: true } }
+
+async function sensors(body) {
+  const to = Math.floor(Date.now() / 1000) + 1
+  const from = to - sensorView.hours * 3600
+  const q = new URLSearchParams({ from, to })
+  if (sensorView.user) q.set("user", sensorView.user)
+  const r = await api("api/sensors?" + q)
+  sensorView.user = r.user
+  const now = Date.now() / 1000
+  const ago = (ts) => {
+    if (!ts) return ""
+    const s = Math.max(0, Math.round(now - ts))
+    return s < 90 ? `${s} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 172800 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`
+  }
+  const when = new Intl.DateTimeFormat(undefined, { timeZone: S.tz, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" })
+  const t = (ts) => esc(when.format(new Date(ts * 1000)))
+  const mps = (v) => (v == null ? "—" : `${(isMi() ? v * 2.236936 : v * 3.6).toFixed(v * 3.6 < 10 ? 1 : 0)} ${speedUnit()} <span class="muted">(${(+v).toFixed(1)} m/s)</span>`)
+  const pct = (n, of) => (of ? `${Math.round((n / of) * 100)}%` : "—")
+  const unlinkedAct = r.devices.filter((d) => d.kind === "activity" && !d.person)
+  const rangeOpts = [[1, "Last hour"], [6, "Last 6 hours"], [24, "Last 24 hours"], [72, "Last 3 days"], [168, "Last 7 days"], [720, "Last 30 days"]]
+
+  const personCard = (u) => {
+    const l = u.live
+    const warn = []
+    let speedLine, actLine
+    if (!u.person) speedLine = actLine = `<span class="muted">Not linked to a Home Assistant person</span>`
+    else if (!l) speedLine = actLine = `<span class="muted">Nothing heard from this person's phone since Moonpebble started</span>`
+    else {
+      speedLine = !l.speed_seen ? `<span class="status-badge status-badge--warn">no update yet</span>`
+        : l.speed == null ? `<span class="status-badge status-badge--warn">tracker reports no speed</span> <span class="muted">${ago(l.speed_ts)}</span>`
+        : `${mps(l.speed)} <span class="muted">· ${ago(l.speed_ts)}</span>`
+      actLine = l.activity_seen ? `${esc(l.activity || "unknown")} <span class="muted">· ${ago(l.activity_ts)}</span>`
+        : `<span class="status-badge status-badge--warn">no activity sensor</span>`
+      if (!l.activity_seen) {
+        warn.push(`No <code>${esc(l.activity_sensor)}</code> heard. Turn on <b>Detected activity</b> in the companion app (Settings → Companion app → Manage sensors): "in vehicle" vs "on bicycle" settles exactly the driving-or-cycling question.`)
+        if (unlinkedAct.length) warn.push(`Heard instead, linked to nobody: ${unlinkedAct.map((d) => `<code>${esc(d.entity)}</code>`).join(", ")}. An activity sensor is matched to a phone by name, so it has to be called <code>${esc(l.activity_sensor)}</code>.`)
+      }
+      if (l.speed_seen && l.speed == null) warn.push("The device tracker carries no <code>speed</code> attribute, so every speed is worked out from positions.")
+    }
+    return section("radio", esc(u.name), `
+      <dl class="kv">
+        <dt>Person</dt><dd>${u.person ? `<code>${esc(u.person)}</code>` : "—"}</dd>
+        <dt>Phone</dt><dd>${l?.tracker ? `<code>${esc(l.tracker)}</code>` : "—"}</dd>
+        <dt>Speed now</dt><dd>${speedLine}</dd>
+        <dt>Activity now</dt><dd>${actLine}</dd>
+        <dt>${esc(rangeOpts.find(([h]) => h === sensorView.hours)?.[1] || "")}</dt><dd>${u.fixes.toLocaleString()} fixes · ${pct(u.with_speed, u.fixes)} with a speed · ${pct(u.with_activity, u.fixes)} with an activity · ${u.speed_events.toLocaleString()} tracker updates · ${u.activity_events.toLocaleString()} activity changes</dd>
+      </dl>
+      ${warn.map((w) => `<p class="hint">${w}</p>`).join("")}`)
+  }
+
+  const detail = (e) => {
+    const a = e.attrs || {}
+    const bits = []
+    if (e.kind === "fix") {
+      if (a.speed_age_s != null) bits.push(`speed reading ${a.speed_age_s} s ${a.speed_age_s >= 0 ? "old" : "newer"}`)
+      if (a.speed_note) bits.push(esc(a.speed_note))
+      if (a.activity_raw !== undefined && a.activity_age_s != null) bits.push(`activity ${esc(a.activity_raw || "unknown")}, ${Math.round(a.activity_age_s / 60)} min old`)
+      if (a.activity_note) bits.push(esc(a.activity_note))
+      if (a.accuracy != null) bits.push(`±${Math.round(a.accuracy)} m`)
+    } else if (e.kind === "speed") {
+      if (a.speed !== undefined) bits.push(`raw speed ${esc(a.speed)}`)
+      if (a.course !== undefined) bits.push(`course ${esc(a.course)}°`)
+      if (a.gps_accuracy !== undefined) bits.push(`±${esc(a.gps_accuracy)} m`)
+      if (a.source_type) bits.push(esc(a.source_type))
+      if (a.battery_level !== undefined) bits.push(`battery ${esc(a.battery_level)}%`)
+    } else {
+      for (const [k, v] of Object.entries(a)) if (!/^(friendly_name|icon)$/.test(k)) bits.push(`${esc(k)} ${esc(typeof v === "object" ? JSON.stringify(v) : v)}`)
+    }
+    return bits.join(" · ")
+  }
+  const value = (e) => (e.kind === "activity" ? esc(e.text || "—") : e.kind === "fix" ? `${mps(e.value)}${e.text ? ` · ${esc(e.text)}` : ""}` : mps(e.value))
+  const kindLabel = { fix: "Fix stored", speed: "Tracker update", activity: "Activity" }
+  const shown = r.events.filter((e) => sensorView.kinds[e.kind]).reverse()
+  const logQ = new URLSearchParams({ from: r.from, to: r.to, user: r.user })
+
+  body.innerHTML = `
+  <p class="hint settings-intro">What each person's phone reports to Home Assistant besides its position: the speed on its device tracker and its activity sensor, as it arrives, and what each stored fix ended up carrying. Kept for ${r.settings.keep_days} days, and included in the GeoJSON export. Speed is used ${esc({ auto: "when it agrees with the positions", reported: "whenever there is one", derived: "never (positions only)" }[r.settings.speed_source] || r.settings.speed_source)}; a reading counts for a fix up to ${r.settings.speed_max_age_s} s old. The phone's activity is ${r.settings.use_activity_hints ? `used, up to ${Math.round(r.settings.activity_max_age_s / 60)} min old` : "<b>not used</b> (Data processing → Speed and activity)"}.</p>
+  <div class="row-tight" style="margin-bottom:1rem">
+    <select class="select select-sm select-bordered" id="sn-range" aria-label="Period to show">${rangeOpts.map(([h, l]) => `<option value="${h}" ${h === sensorView.hours ? "selected" : ""}>${l}</option>`).join("")}</select>
+    <button class="btn btn-sm" id="sn-refresh">${icon("refresh-ccw", "w-4")} Refresh</button>
+  </div>
+  <div class="settings-grid">
+    ${r.users.length ? r.users.map(personCard).join("") : section("radio", "No people yet", `<p class="hint">Link a Home Assistant person under My data → People.</p>`)}
+    ${section("activity", "Log", `
+      <div class="row-tight">
+        <select class="select select-sm select-bordered" id="sn-user" aria-label="Whose log">${r.users.map((u) => `<option value="${u.user_id}" ${u.user_id === r.user ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select>
+        ${Object.entries(kindLabel).map(([k, l]) => `<label class="label cursor-pointer gap-1 py-0"><input type="checkbox" class="checkbox checkbox-sm" data-sn-kind="${k}" ${sensorView.kinds[k] ? "checked" : ""}><span class="text-sm">${l}</span></label>`).join("")}
+        <a class="btn btn-sm btn-ghost" href="api/sensors/log.json?${logQ}" download="moonpebble-sensors.json">${icon("download", "w-4")} Download</a>
+      </div>
+      ${r.events.length >= 1000 ? `<p class="hint">Showing the newest 1,000 entries; the download has them all.</p>` : ""}
+      ${shown.length ? `<div class="table-wrap"><table class="table table-sm sensor-log"><thead><tr><th>Time</th><th>What</th><th>Value</th><th>Details</th></tr></thead><tbody>
+        ${shown.map((e) => `<tr class="sensor-log--${e.kind}"><td class="whitespace-nowrap">${t(e.ts)}</td><td class="whitespace-nowrap">${kindLabel[e.kind] || esc(e.kind)}${e.kind !== "fix" ? `<br><small class="muted">${esc(e.entity)}</small>` : ""}</td><td class="whitespace-nowrap">${value(e)}</td><td class="text-sm">${detail(e)}</td></tr>`).join("")}
+      </tbody></table></div>` : `<p class="hint">Nothing logged for ${esc(r.users.find((u) => u.user_id === r.user)?.name || "this person")} in this period. Logging began with this version of Moonpebble: new fixes and phone sensor updates show up here as they arrive.</p>`}`, "settings-wide")}
+    ${section("radio", "Every phone sensor heard", `
+      <p class="hint">Since Moonpebble last started, linked to a person or not. A sensor linked to nobody is ignored.</p>
+      ${r.devices.length ? `<div class="table-wrap"><table class="table table-sm"><thead><tr><th>Entity</th><th>Kind</th><th>Person</th><th>Last value</th><th>When</th></tr></thead><tbody>
+        ${r.devices.map((d) => `<tr><td><code>${esc(d.entity)}</code></td><td>${d.kind === "speed" ? "Device tracker" : "Activity"}</td><td>${d.person ? esc(d.person) : `<span class="muted">nobody</span>`}</td><td>${d.kind === "speed" ? mps(d.value) : esc(d.text || "unknown")}</td><td class="whitespace-nowrap">${ago(d.ts)}</td></tr>`).join("")}
+      </tbody></table></div>` : `<p class="hint">None yet${S.cfg?.ha === false ? "" : ": they appear as the phones report"}.</p>`}`, "settings-wide")}
+  </div>`
+
+  const rerender = () => sensors(body).catch((e) => toast(e.message, "error"))
+  $("#sn-range").onchange = (e) => { sensorView.hours = Number(e.target.value); rerender() }
+  $("#sn-refresh").onclick = rerender
+  if ($("#sn-user")) $("#sn-user").onchange = (e) => { sensorView.user = Number(e.target.value); rerender() }
+  $$("[data-sn-kind]").forEach((c) => (c.onchange = () => { sensorView.kinds[c.dataset.snKind] = c.checked; rerender() }))
 }

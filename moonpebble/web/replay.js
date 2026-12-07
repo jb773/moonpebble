@@ -11,7 +11,7 @@
 // 50 ms–4 s, with the same camera following. Any map gesture stops the
 // following until the follow button is pressed again.
 import { MercatorCoordinate } from "./vendor/maplibre-gl.mjs"
-import { $, esc, S, fmt, ymdOf, speed as fmtSpeed, haversine, minutesOfDay, clockText, localNote, api } from "./util.js"
+import { $, esc, S, fmt, ymdOf, addDays, speed as fmtSpeed, haversine, pointSpeed, minutesOfDay, clockText, localNote, api } from "./util.js"
 
 const SPEEDS = [1, 2, 5, 10]
 
@@ -89,20 +89,58 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
     f.style.width = `${Math.max(0, 100 - (cut / max) * 100)}%`
   }
 
+  // The calendar days of the period, in the display time zone (stepping a Date by 24 h would skip or repeat a
+  // day around DST, or when the browser's zone is not the one days are cut in).
+  function periodDays() {
+    if (!S.start || !S.end) return []
+    const out = []
+    for (let d = ymdOf(S.start), last = ymdOf(S.end); d <= last && out.length < 400; d = addDays(d, 1)) out.push(d)
+    return out
+  }
+  function groupPoints() {
+    const by = new Map()
+    S.points.forEach((p, i) => {
+      const day = ymdOf(new Date(p[0] * 1000))
+      if (!by.has(day)) by.set(day, [])
+      by.get(day).push(i)
+    })
+    return by
+  }
+  // New points for the same period (the live refresh): the playhead, the day shown and the marker stay where they
+  // are. Only a different set of days needs the full setup.
+  function refresh() {
+    if (R.pointer !== null) return
+    const days = periodDays()
+    if (!R.days.length || days.join() !== R.days.join()) return setup()
+    const keepDay = R.days[R.dayIdx]
+    R.byDay = groupPoints()
+    if (!R.byDay.has(keepDay) && R.idle) return setup()
+    renderDensity()
+    markFuture()
+    if (R.playing) return
+    if (R.idle) rest()
+    else { R.quiet = true; setMinute(R.minute, false); R.quiet = false }
+  }
+  // The style was rebuilt (a new basemap): its sources start empty, so the marker is put back.
+  function redraw() {
+    if (R.marker) showMarker(R.marker[0], R.marker[1])
+  }
+  // The timeline opened a day of the period: the seekbar goes to it, at rest.
+  function showDay(day) {
+    const k = R.days.indexOf(day)
+    if (k < 0 || k === R.dayIdx || R.playing) return
+    R.dayIdx = k
+    renderDensity()
+    rest()
+  }
+
   function setup() {
     stop()
     R.days = []
     R.byDay = new Map()
     R.entries = new Map()
-    if (S.start && S.end) {
-      for (let d = new Date(S.start); d <= S.end; d.setDate(d.getDate() + 1)) R.days.push(ymdOf(d))
-      R.days = [...new Set(R.days)]
-    }
-    S.points.forEach((p, i) => {
-      const day = ymdOf(new Date(p[0] * 1000))
-      if (!R.byDay.has(day)) R.byDay.set(day, [])
-      R.byDay.get(day).push(i)
-    })
+    R.days = periodDays()
+    R.byDay = groupPoints()
     if (!R.days.length) R.days = [...R.byDay.keys()]
     // Start on the selected day of the timeline, else the first with data.
     const want = R.days.indexOf(S.day)
@@ -115,20 +153,56 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
     initPlayback()
     renderDensity()
     markFuture()
-    // Today opens on where they are now; any other day on its first fix.
-    const mine0 = dayPoints()
-    const start = R.days[R.dayIdx] === ymdOf(new Date()) ? mine0.at(-1) : mine0[0]
-    setMinute(start !== undefined ? minuteOf(S.points[start][0]) : 720, start !== undefined)
+    rest()
     // The zones come from the server a moment later; the clock there appears when they arrive.
     const mine = R.byDay
-    lookUpZones(S.points).then((got) => { if (got && mine === R.byDay && !R.playing) setMinute(R.minute, false) })
+    lookUpZones(S.points).then((got) => { if (got && mine === R.byDay && !R.playing && !R.idle) setMinute(R.minute, false) })
+  }
+
+  // A new day opens at rest: no moment is picked, nothing is highlighted and the camera stays on the whole day. The
+  // playhead appears (and the map goes to it) only once the seekbar is used. Play begins where the day does, or where
+  // you are now, if the day is today.
+  function rest() {
+    const mine = dayPoints()
+    const first = R.days[R.dayIdx] === ymdOf(new Date()) ? mine.at(-1) : mine[0]
+    // The camera loop chases the last playhead until it gets there: left running, it drags the map back after a new
+    // period or day has been framed, and the new view never sticks.
+    camStop()
+    CAM.target = null
+    R.idle = true
+    R.minute = first !== undefined ? minuteOf(S.points[first][0]) : 720
+    R.cycle = 0
+    R.curTs = 0
+    el("#replay-scrubber").value = offset() + R.minute
+    el("#replay-panel").classList.add("replay-panel--idle")
+    clearMarker()
+    showLocal(null)
+    el("#replay-time-display").textContent = ""
+    el("#replay-speed-display").textContent = ""
+    el("#replay-data-indicator").classList.add("hidden")
+    el("#replay-cycle").classList.add("hidden")
+    placeHead()
+    describeNow()
+  }
+  // Back to the whole-day view: playback stops, the playhead and its trail go, and the seekbar rests as it did on opening the day.
+  function overview() {
+    stop()
+    camStop()
+    setData("replay-trail", EMPTY)
+    R.userPanned = false
+    setFollow(false)
+    rest()
+  }
+  function wake() {
+    if (!R.idle) return
+    R.idle = false
+    el("#replay-panel").classList.remove("replay-panel--idle")
   }
 
   function initPlayback() {
     R.speed = 2
     R.userPanned = false
-    el("#replay-speed-slider").value = 2
-    el("#replay-speed-label").textContent = "2x"
+    el("#replay-speed").textContent = "2×"
     setFollow(false)
   }
 
@@ -144,7 +218,7 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
     const max = Math.max(1, ...counts)
     el("#replay-density").innerHTML = counts.map((v) => `<div class="replay-density-bar${v ? " has-data" : ""}${v / max > 0.5 ? " high-density" : ""}"></div>`).join("")
     for (const seg of el("#replay-day-segments").children) seg.toggleAttribute("aria-current", seg.dataset.day === R.days[R.dayIdx])
-    el("#replay-day-display").textContent = R.days[R.dayIdx] ? dayLabel(R.days[R.dayIdx], { month: "long", day: "numeric", year: "numeric" }) : "No data loaded"
+    el("#replay-day-display").textContent = R.days[R.dayIdx] ? dayLabel(R.days[R.dayIdx], { weekday: "long", month: "long", day: "numeric", ...(R.days[R.dayIdx].slice(0, 4) === String(new Date().getFullYear()) ? {} : { year: "numeric" }) }) : "No data loaded"
     el("#replay-day-count").textContent = R.days[R.dayIdx] ? `Day ${R.dayIdx + 1} of ${R.days.length}` : ""
     paintStrip()
   }
@@ -255,6 +329,9 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
     if (t === undefined) return
     const before = R.dayIdx
     seek(t, false)
+    // The nearest fix can be a few seconds before the stop began, which would put the playhead in the stop before (and have
+    // "next" land here again): the playhead is on the event that was stepped to.
+    if (R.marker) { R.curTs = t + 1; describeNow("jump") }
     if (R.dayIdx !== before) document.dispatchEvent(new CustomEvent("replay:day-changed", { detail: { day: R.days[R.dayIdx] } }))
   }
   // An event in the timeline list was clicked: the playhead goes to it (the list is already there, the camera is the list's).
@@ -272,7 +349,7 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
   }
   // The timeline list was scrolled by hand to this moment: the playhead follows, without moving the camera.
   function follow_(ts) {
-    if (R.playing || R.pointer !== null || !R.days.length) return
+    if (R.idle || R.playing || R.pointer !== null || !R.days.length) return // at rest, the list is read, not followed
     const k = R.days.indexOf(dayOf(ts))
     if (k < 0 || !R.byDay.has(R.days[k])) return
     if (k !== R.dayIdx) { R.dayIdx = k; renderDensity() }
@@ -307,6 +384,7 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
 
   // Dawarich's handleMinuteChange: marker on the nearest fix, camera to it.
   function setMinute(m, move = true) {
+    wake()
     R.minute = m
     el("#replay-scrubber").value = offset() + m
     placeHead()
@@ -333,7 +411,7 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
     R.curTs = p[0]
     describeNow(move === "follow" ? "scrub" : "jump")
     el("#replay-speed-display").textContent = speedAt(i)
-    if (move === "follow") follow(p[2], p[1])
+    if (move === "follow") follow(p[2], p[1], true) // scrubbing holds the zoom too: stray fixes at one place must not pump it out
     else if (move) flyTo(p, R.playing)
     updateCycle(here.length)
     if (R.playing) jumpTo(m)
@@ -341,7 +419,7 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
 
   function updateCycle(n) {
     el("#replay-cycle").classList.toggle("hidden", n < 2 || R.playing)
-    if (n >= 2) el("#replay-point-counter").textContent = `Point ${(R.cycle % n) + 1} of ${n}`
+    if (n >= 2) el("#replay-point-counter").textContent = `fix ${(R.cycle % n) + 1}/${n}`
   }
 
   // A single jump (a day tab, the cycle buttons, a track's Replay button).
@@ -358,7 +436,7 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
   // zoom it started at as the centre catches up. Every step is timed by the
   // frame, so it moves at the same pace at 30 or 144 fps, and the marker is
   // held inside the part of the map the replay panel does not cover.
-  const CAM = { target: null, home: 14, raf: 0, last: 0 }
+  const CAM = { target: null, home: 14, raf: 0, last: 0, lock: false }
   const TAU_PAN = 160, TAU_OUT = 110, TAU_IN = 300 // ms to cover ~63% of the way
   const MIN_ZOOM_RATE = 1.6, MIN_PAN_SPEED = 160 // the least a settling move covers: levels of zoom and pixels a second
   const ZOOM_FLOOR = 3 // never zoom out to the world: a far marker is jumped to instead
@@ -366,9 +444,12 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
   const okCoord = (lon, lat) => Number.isFinite(lon) && Number.isFinite(lat) && Math.abs(lat) <= 85 && Math.abs(lon) <= 180
   const clampMerc = (v) => Math.min(0.999, Math.max(0.001, v))
 
-  function follow(lon, lat) {
+  // `lock`: playing. The zoom stays where it is (a stop with a few stray fixes must not pump it in and out) and the
+  // camera only moves once the marker nears the edge of the box, then takes it back toward the middle.
+  function follow(lon, lat, lock = false) {
     const map = getMap()
     if (!map || !okCoord(lon, lat)) return
+    CAM.lock = lock
     if (!CAM.raf) {
       map.stop() // a flyTo still under way would fight the loop
       CAM.home = Math.max(map.getZoom(), 14)
@@ -443,13 +524,20 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
       return camStop()
     }
 
-    const zGoal = Math.max(ZOOM_FLOOR, Math.min(CAM.home, fit))
+    const zGoal = CAM.lock ? CAM.home : Math.max(ZOOM_FLOOR, Math.min(CAM.home, fit))
     const nz = toward(z, zGoal, 1 - Math.exp(-dt / (zGoal < z ? TAU_OUT : TAU_IN)), (MIN_ZOOM_RATE * dt) / 1000)
 
     // Centre: aim so the marker lands in the middle of the box (above the
     // dock rather than behind it), turned with the map's bearing.
     const s = world(nz)
-    const [gx, gy] = centreFor(nz)
+    let [gx, gy] = centreFor(nz)
+    if (CAM.lock) {
+      // Inside the middle of the box the camera holds still; outside it, it aims for the middle.
+      const q = map.project(CAM.target)
+      const mx = (box.right - box.left) * 0.22, my = (box.bottom - box.top) * 0.22
+      const inside = q.x > box.left + mx && q.x < box.right - mx && q.y > box.top + my && q.y < box.bottom - my
+      if (inside) { gx = c.x; gy = c.y }
+    }
     const dist = Math.hypot(gx - c.x, gy - c.y) * s
     const frac = dist > 0 ? Math.min(1, Math.max(1 - Math.exp(-dt / TAU_PAN), (MIN_PAN_SPEED * dt) / 1000 / dist)) : 0
     const nx = c.x + (gx - c.x) * frac, ny = c.y + (gy - c.y) * frac
@@ -469,7 +557,7 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
 
   // Keep the marker in view while playing, unless the map was moved by hand.
   function panToFollow(lon, lat) {
-    if (!R.userPanned) follow(lon, lat)
+    if (!R.userPanned) follow(lon, lat, true)
   }
 
   function showMarker(lon, lat) {
@@ -482,14 +570,13 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
   }
 
   function speedAt(i) {
-    const a = S.points[i - 1], b = S.points[i]
-    if (!a || !b || b[0] <= a[0] || b[0] - a[0] > 600) return ""
-    const kmh = (haversine(a, b) / (b[0] - a[0])) * 3.6
+    const kmh = pointSpeed(S.points, i)
     return kmh >= 1 ? fmtSpeed(kmh) : ""
   }
 
   function setPlaying(on) {
     R.playing = on
+    el("#replay-panel").classList.toggle("replay-panel--playing", on)
     el("#replay-play").classList.toggle("playing", on)
     el("#replay-play .play-icon").classList.toggle("hidden", on)
     el("#replay-play .pause-icon").classList.toggle("hidden", !on)
@@ -498,13 +585,12 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
     el("#replay-follow").classList.toggle("following", on)
   }
 
-  function segDuration(a, b) {
-    const fallback = 500 / R.speed
-    if (a === undefined || b === undefined) return fallback
-    const dt = (S.points[b][0] - S.points[a][0]) * 1000
-    if (dt <= 0) return fallback
-    return Math.min(Math.max(dt / (60 * R.speed), 50), 4000)
-  }
+  // Playback runs a clock instead of stepping fix to fix, so the speed is what it says: at 1x a journey plays at 120
+  // times real time, at 10x at 1200 times. Standing still is wound on a good deal faster (100 times that), so a day at
+  // home is a few seconds and the journeys are what you watch. Between two fixes the marker slides; when you were
+  // not going anywhere it stays put.
+  const BASE = 120, STILL = 100
+  const isMoving = (a, b) => { const dt = b[0] - a[0]; return dt > 0 && dt < 900 && haversine(a, b) > 25 && haversine(a, b) / dt > 0.7 }
 
   // While playing, move the playhead to the first fix at or after `m`.
   function jumpTo(m) {
@@ -512,7 +598,7 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
     let k = 0
     for (let j = 0; j < idx.length; j++) { k = j; if (minuteOf(S.points[idx[j]][0]) >= m) break }
     R.idx = k
-    R.seg = segDuration(idx[k], idx[k + 1])
+    R.sim = S.points[idx[k]][0]
     R.last = performance.now()
   }
 
@@ -526,10 +612,11 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
     if (R.idx >= idx.length - 1) R.idx = 0
     setPlaying(true)
     el("#replay-cycle").classList.add("hidden")
-    R.seg = segDuration(idx[R.idx], idx[R.idx + 1])
     const p = S.points[idx[R.idx]]
     showMarker(p[2], p[1])
-    follow(p[2], p[1])
+    follow(p[2], p[1], true)
+    if (R.idle) { wake(); paintPlayhead(p) }
+    R.sim = p[0]
     R.last = performance.now()
     frame()
   }
@@ -541,42 +628,56 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
 
   function frame() {
     if (!R.playing) return
-    const idx = dayPoints()
+    let idx = dayPoints()
     const now = performance.now()
-    const elapsed = now - R.last
-    const t = Math.min(elapsed / R.seg, 1)
-    const a = S.points[idx[R.idx]], b = S.points[idx[R.idx + 1]] || a
-    if (a) {
-      const lon = a[2] + (b[2] - a[2]) * t, lat = a[1] + (b[1] - a[1]) * t
-      showMarker(lon, lat)
-      panToFollow(lon, lat)
+    const dt = Math.min(now - R.last, 100)
+    R.last = now
+    const at = (i) => S.points[idx[i]]
+    let a = at(R.idx)
+    if (!a) return stop()
+    let b = at(R.idx + 1)
+    // A journey runs at BASE times real time, but no single leg takes longer than a second and a half at 1x (a stray
+    // fix far from the rest would otherwise hold the clock for seconds).
+    const moving = b && isMoving(a, b)
+    const rate = moving ? Math.max(BASE, (b[0] - a[0]) / 1.5) : BASE * STILL
+    R.sim += (dt / 1000) * rate * R.speed
+    let moved = false
+    while (R.idx + 1 < idx.length && at(R.idx + 1)[0] <= R.sim) { R.idx++; moved = true }
+    if (R.idx >= idx.length - 1 && R.sim >= at(idx.length - 1)[0]) {
+      // the end of the day: on to the next one that has fixes
+      const next = R.days.findIndex((d, k) => k > R.dayIdx && R.byDay.has(d))
+      if (next < 0) { paintPlayhead(at(idx.length - 1)); return stop() }
+      R.dayIdx = next
+      R.idx = 0
+      renderDensity()
+      document.dispatchEvent(new CustomEvent("replay:day-changed", { detail: { day: R.days[R.dayIdx] } }))
+      idx = dayPoints()
+      R.sim = at(0)[0]
+      moved = true
     }
-    if (elapsed >= R.seg) {
-      R.last = now
-      R.idx++
-      if (R.idx >= idx.length) {
-        const next = R.days.findIndex((d, k) => k > R.dayIdx && R.byDay.has(d))
-        if (next < 0) return stop()
-        R.dayIdx = next
-        R.idx = 0
-        renderDensity()
-        document.dispatchEvent(new CustomEvent("replay:day-changed", { detail: { day: R.days[R.dayIdx] } }))
-      }
-      const di = dayPoints()
-      R.seg = segDuration(di[R.idx], di[R.idx + 1])
-      const p = S.points[di[R.idx]]
-      if (!p) return stop()
-      R.minute = minuteOf(p[0])
-      el("#replay-scrubber").value = offset() + R.minute
-      placeHead()
-      el("#replay-time-display").textContent = fmtMinute(R.minute)
-      showLocal(p)
-      R.curTs = p[0]
-      describeNow("play")
-      el("#replay-speed-display").textContent = speedAt(di[R.idx])
-      el("#replay-data-indicator").classList.add("hidden")
+    a = at(R.idx)
+    b = at(R.idx + 1)
+    let lon = a[2], lat = a[1]
+    if (b && isMoving(a, b)) {
+      const t = Math.min(1, Math.max(0, (R.sim - a[0]) / (b[0] - a[0])))
+      lon = a[2] + (b[2] - a[2]) * t
+      lat = a[1] + (b[1] - a[1]) * t
     }
+    showMarker(lon, lat)
+    panToFollow(lon, lat)
+    if (moved) paintPlayhead(a)
     R.raf = requestAnimationFrame(frame)
+  }
+  // The clock, strip and name follow the fix the playhead is at.
+  function paintPlayhead(p) {
+    R.minute = minuteOf(p[0])
+    el("#replay-scrubber").value = offset() + R.minute
+    placeHead()
+    el("#replay-time-display").textContent = fmtMinute(R.minute)
+    showLocal(p)
+    R.curTs = p[0]
+    describeNow("play")
+    el("#replay-data-indicator").classList.add("hidden")
   }
 
   // The time under the pointer, as a tip over the scrubber (range.js).
@@ -612,16 +713,9 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
       setFollow(true)
       if (R.marker) getMap()?.easeTo({ center: R.marker, duration: 400 })
     }
-    el("#replay-speed-slider").oninput = (e) => {
-      const before = R.seg
-      R.speed = SPEEDS[Number(e.target.value) - 1] || 2
-      el("#replay-speed-label").textContent = `${R.speed}x`
-      if (R.playing) {
-        const idx = dayPoints()
-        R.seg = segDuration(idx[R.idx], idx[R.idx + 1])
-        const now = performance.now()
-        R.last = now - Math.min((now - R.last) / before, 1) * R.seg
-      }
+    el("#replay-speed").onclick = () => {
+      R.speed = SPEEDS[(SPEEDS.indexOf(R.speed) + 1) % SPEEDS.length]
+      el("#replay-speed").textContent = `${R.speed}×`
     }
     el("#replay-scrubber").oninput = (e) => {
       if (R.pointer !== null) e.target.value = R.pointer
@@ -646,11 +740,11 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
     el("#replay-day-segments").onclick = (e) => {
       const b = e.target.closest("[data-day]")
       if (!b) return
-      stop()
+      // A day tab shows that whole day (list and map), as opening it in the list does: the playhead is for scrubbing.
       R.dayIdx = R.days.indexOf(b.dataset.day)
       renderDensity()
-      const idx = dayPoints()
-      setMinute(idx.length ? minuteOf(S.points[idx[0]][0]) : 720, idx.length > 0)
+      overview()
+      document.dispatchEvent(new CustomEvent("replay:day-picked", { detail: { day: R.days[R.dayIdx] } }))
     }
     bindScrubberTip()
     const map = getMap()
@@ -677,7 +771,8 @@ export function createReplay({ getMap, setData, getDay = null, describe = null, 
   }
 
   return {
-    setup, bind, seek, moveTo, showWindow, feedDay, follow: follow_, step, stop, close,
+    setup, refresh, redraw, showDay, bind, seek, moveTo, showWindow, feedDay, follow: follow_, step, stop, close, overview,
+    get resting() { return !!R.idle },
     toggle: () => (R.playing ? stop() : start()),
     get playing() { return R.playing },
     get scrubbing() { return R.pointer !== null },

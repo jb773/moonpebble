@@ -102,7 +102,7 @@ func (s *Server) handleHAZoneGroup(w http.ResponseWriter, r *http.Request) {
 		ID    string `json:"id"`
 		Group string `json:"group"`
 	}
-	if json.NewDecoder(r.Body).Decode(&in) != nil || !strings.HasPrefix(in.ID, "zone.") {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody)).Decode(&in) != nil || !strings.HasPrefix(in.ID, "zone.") {
 		httpErr(w, 400, fmt.Errorf("bad request"))
 		return
 	}
@@ -161,7 +161,7 @@ func (s *Server) handleSidebarPut(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Show bool `json:"show"`
 	}
-	if json.NewDecoder(r.Body).Decode(&in) != nil {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody)).Decode(&in) != nil {
 		httpErr(w, 400, fmt.Errorf("bad request"))
 		return
 	}
@@ -194,7 +194,7 @@ func (s *Server) handleHAIgnoreZones(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		IDs []string `json:"ids"`
 	}
-	if json.NewDecoder(r.Body).Decode(&in) != nil || s.ha == nil {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody)).Decode(&in) != nil || s.ha == nil {
 		httpErr(w, 400, fmt.Errorf("bad request"))
 		return
 	}

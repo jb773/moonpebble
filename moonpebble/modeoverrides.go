@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
@@ -87,8 +86,7 @@ func (s *Server) handleModeOverride(w http.ResponseWriter, r *http.Request) {
 		End   int64  `json:"end"`
 		Mode  string `json:"mode"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		httpErr(w, 400, err)
+	if !decodeJSON(w, r, &in, 0) {
 		return
 	}
 	if in.Mode == "auto" {

@@ -44,6 +44,9 @@ type ImportResult struct {
 	Format  string `json:"format"`
 	Files   int    `json:"files"`
 	Repeats int64  `json:"repeats"` // positions skipped because they repeated the previous one
+	// Positions this person already had (an earlier import of the same data, or live recording), not stored
+	// again. They are part of Skipped too.
+	Duplicates int64 `json:"duplicates"`
 }
 
 // ImportGeoJSON reads r and inserts every timestamped position under source.
@@ -261,7 +264,13 @@ func coordPoint(c []json.Number) (Point, bool) {
 
 func valid(p Point) bool {
 	return p.TS > 0 && p.Lat >= -90 && p.Lat <= 90 && p.Lon >= -180 && p.Lon <= 180 &&
-		!(p.Lat == 0 && p.Lon == 0) && !math.IsNaN(p.Lat) && !math.IsNaN(p.Lon)
+		!(p.Lat == 0 && p.Lon == 0) && !math.IsNaN(p.Lat) && !math.IsNaN(p.Lon) &&
+		finitePtr(p.Alt) && finitePtr(p.Acc) && finitePtr(p.Speed) && finitePtr(p.Batt)
+}
+
+// finitePtr: an optional number is absent or a real number (an Inf would break every JSON answer).
+func finitePtr(v *float64) bool {
+	return v == nil || (!math.IsNaN(*v) && !math.IsInf(*v, 0))
 }
 
 func lowerKeys(m map[string]any) map[string]any {
@@ -299,18 +308,24 @@ func propTime(props map[string]any) (int64, bool) {
 	return 0, false
 }
 
+// toFloat reads a number from JSON, or from a string; "NaN", "Inf" and friends are not numbers here.
 func toFloat(v any) (float64, bool) {
+	var f float64
+	var err error
 	switch x := v.(type) {
 	case json.Number:
-		f, err := x.Float64()
-		return f, err == nil
+		f, err = x.Float64()
 	case float64:
-		return x, true
+		f = x
 	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
-		return f, err == nil
+		f, err = strconv.ParseFloat(strings.TrimSpace(x), 64)
+	default:
+		return 0, false
 	}
-	return 0, false
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false
+	}
+	return f, true
 }
 
 var timeLayouts = []string{

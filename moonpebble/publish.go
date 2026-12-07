@@ -40,7 +40,8 @@ type EntityDef struct {
 	Icon        string
 	Category    string // diagnostic
 	Options     []string
-	Precision   int // suggested display precision, -1 = none
+	Precision   int  // suggested display precision, -1 = none
+	LastReset   bool // a "total" that starts again from 0: the state carries last_reset (see personStates)
 }
 
 type Publisher interface {
@@ -152,6 +153,11 @@ func (p *mqttPublisher) Publish(e EntityDef, state string, attrs map[string]any)
 		cfg["payload_on"], cfg["payload_off"] = "on", "off"
 	default:
 		cfg["state_topic"] = base + "/state"
+	}
+	if e.LastReset {
+		// HA's documented way: read last_reset from the entity's own attributes, which are published (on the
+		// attributes topic) just before each state.
+		cfg["last_reset_value_template"] = "{{ state_attr(entity_id, 'last_reset') }}"
 	}
 	for k, v := range map[string]string{"device_class": e.DeviceClass, "state_class": e.StateClass, "unit_of_measurement": e.Unit, "icon": e.Icon, "entity_category": e.Category} {
 		if v != "" {
@@ -403,11 +409,14 @@ func personEntities(u User, slug string, unit string) map[string]EntityDef {
 		return EntityDef{Component: comp, Key: key + k, ObjectID: obj + k, Name: name, Device: dev, Precision: -1}
 	}
 	e := map[string]EntityDef{}
+	// "total" with last_reset at the start of the day / month, not "total_increasing": the newest fix can
+	// still turn out to be a stray, or a trailing move a stay, so the number can go down a little, and HA
+	// reads any drop of a total_increasing as a meter reset (counting the day twice).
 	d := mk("sensor", "distance_today", "Distance today")
-	d.DeviceClass, d.StateClass, d.Unit, d.Precision = "distance", "total_increasing", unit, 1
+	d.DeviceClass, d.StateClass, d.Unit, d.Precision, d.LastReset = "distance", "total", unit, 1, true
 	e[d.Key] = d
 	m := mk("sensor", "distance_month", "Distance this month")
-	m.DeviceClass, m.StateClass, m.Unit, m.Precision = "distance", "total_increasing", unit, 0
+	m.DeviceClass, m.StateClass, m.Unit, m.Precision, m.LastReset = "distance", "total", unit, 0, true
 	e[m.Key] = m
 	p := mk("sensor", "place", "Place")
 	p.Icon = "mdi:map-marker-radius"
@@ -484,9 +493,16 @@ func personStates(u User, ps PersonStatus, unit string, div float64, appPath str
 	if place == "" {
 		place = map[bool]string{true: "Traveling", false: "Unknown"}[ps.Moving]
 	}
+	withReset := func(ts int64) map[string]any {
+		a := map[string]any{"person": u.Person, "moonpebble_user": u.ID}
+		if ts > 0 {
+			a["last_reset"] = time.Unix(ts, 0).UTC().Format(time.RFC3339)
+		}
+		return a
+	}
 	return []entityState{
-		{k("distance_today"), fmt.Sprintf("%.2f", ps.DistanceToday/div), common},
-		{k("distance_month"), fmt.Sprintf("%.1f", ps.DistanceMonth/div), common},
+		{k("distance_today"), fmt.Sprintf("%.2f", ps.DistanceToday/div), withReset(ps.DayStart)},
+		{k("distance_month"), fmt.Sprintf("%.1f", ps.DistanceMonth/div), withReset(ps.MonthStart)},
 		{k("place"), place, map[string]any{
 			"kind": ps.PlaceKind, "zone": nullIfEmpty(ps.PlaceZone), "group": nullIfEmpty(ps.PlaceGroup), "since": isoOrNil(ps.PlaceSince),
 			"latitude": nullIfZero(ps.PlaceLat), "longitude": nullIfZero(ps.PlaceLon), "person": u.Person,

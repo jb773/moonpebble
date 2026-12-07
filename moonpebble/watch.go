@@ -46,13 +46,30 @@ func (s *Server) scanWatchDir(dir string) {
 	// Folders are named in lower case with hyphens, no spaces ("sam-smith");
 	// "Sam Smith" or "sam_smith" are read the same way. Each person's folder
 	// is made, so it is there to drop files into over Samba.
+	// Two people whose names read the same get folders of their own (see userDirNames); the plain shared
+	// name then belongs to nobody, so a file dropped there is never given to the wrong one of them.
+	names := userDirNames(users)
+	ambiguous := map[string]bool{}
+	seen := map[string]int64{}
+	for _, u := range users {
+		if n := dirName(u.Name); seen[n] != 0 && seen[n] != u.ID {
+			ambiguous[n] = true
+		} else {
+			seen[n] = u.ID
+		}
+	}
 	for _, u := range users {
 		id := strconv.FormatInt(u.ID, 10)
-		userFor[dirName(u.Name)] = id
-		if u.Person != "" {
-			userFor[dirName(strings.TrimPrefix(u.Person, "person."))] = id
+		if n := dirName(u.Name); !ambiguous[n] && n != "unnamed" {
+			userFor[n] = id
 		}
-		if n := dirName(u.Name); n != "imported" && n != "failed" && n != "export" {
+		userFor[names[u.ID]] = id
+		if u.Person != "" {
+			if _, taken := userFor[dirName(strings.TrimPrefix(u.Person, "person."))]; !taken {
+				userFor[dirName(strings.TrimPrefix(u.Person, "person."))] = id
+			}
+		}
+		if n := names[u.ID]; n != "imported" && n != "failed" && n != "export" {
 			os.MkdirAll(filepath.Join(dir, n), 0o755)
 		}
 	}
@@ -82,6 +99,11 @@ func (s *Server) scanWatchDir(dir string) {
 		user := ""
 		if len(parts) == 2 {
 			user = userFor[dirName(parts[0])]
+		}
+		if isBackupZip(path) {
+			// The share folder is reachable only by whoever the Home Assistant admin gave Samba access to,
+			// so a backup dropped there is restored, but always noted in the log.
+			log.Printf("watch: %s is a Moonpebble backup; restoring it (dropped in the share folder)", rel)
 		}
 		s.importMu.Lock()
 		res, err := s.importFileWith(path, name, user, "", ImportOptions{Thin: s.app().ThinImports, Batch: batch})

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -26,7 +27,13 @@ type Point struct {
 }
 
 type Store struct {
-	db *sql.DB
+	db  *sql.DB // the one writer (and small reads)
+	rdb *sql.DB // a few read-only connections for long reads, so one big read never queues everything else
+
+	srcMu    sync.Mutex // Sources() is a scan of every point; it is remembered for a short while
+	srcCache []SourceInfo
+	srcGen   int64
+	srcAt    time.Time
 }
 
 const schema = `
@@ -161,10 +168,33 @@ func OpenStore(dir string) (*Store, error) {
 	for _, m := range migrations {
 		db.Exec(m)
 	}
-	return &Store{db: db}, nil
+	if _, err := db.Exec(sensorSchema); err != nil {
+		return nil, err
+	}
+	invalidateHistory() // a store just opened is a history nothing has been computed from yet
+	st := &Store{db: db, rdb: db}
+	// WAL lets readers work beside the writer: long reads (a year of points for the map) get their own
+	// connections, so they do not hold up every other request behind the single writer connection.
+	rdsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=cache_size(-2000)&_pragma=temp_store(FILE)&_pragma=query_only(1)", filepath.ToSlash(path))
+	if rdb, err := sql.Open("sqlite", rdsn); err == nil {
+		rdb.SetMaxOpenConns(3)
+		rdb.SetMaxIdleConns(1)
+		rdb.SetConnMaxIdleTime(time.Minute)
+		if rdb.Ping() == nil {
+			st.rdb = rdb
+		} else {
+			rdb.Close()
+		}
+	}
+	return st, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	if s.rdb != nil && s.rdb != s.db {
+		s.rdb.Close()
+	}
+	return s.db.Close()
+}
 
 // Inserter batches inserts inside one transaction. Duplicates (same source
 // and timestamp) are skipped silently.
@@ -175,6 +205,75 @@ type Inserter struct {
 	pending  int
 	Inserted int64
 	Seen     int64
+
+	// Optional: fixes already stored in any of these sources (the same person's other imports and live
+	// recording) at the same second and about the same spot are not stored again. See DedupeAgainst.
+	dupSrc     map[string]bool
+	dupLo      int64
+	dupHi      int64
+	dupStmt    *sql.Stmt
+	Duplicates int64
+}
+
+// importDupRadiusM: a fix at the same second within this distance of a stored one is that same fix again
+// (re-exports round coordinates differently).
+const importDupRadiusM = 30.0
+
+// DedupeAgainst makes the inserter skip fixes that one of sources already has. Only seconds inside those
+// sources' time span are looked up (an index step each), so a first import costs nothing extra.
+func (in *Inserter) DedupeAgainst(sources []string) error {
+	if len(sources) == 0 {
+		return nil
+	}
+	var lo, hi int64
+	for _, src := range sources { // on the inserter's own transaction: the writer connection is busy with it
+		var a, b sql.NullInt64
+		in.tx.QueryRow(`SELECT MIN(ts) FROM points WHERE source = ?`, src).Scan(&a)
+		in.tx.QueryRow(`SELECT MAX(ts) FROM points WHERE source = ?`, src).Scan(&b)
+		if a.Valid && (lo == 0 || a.Int64 < lo) {
+			lo = a.Int64
+		}
+		if b.Valid && b.Int64 > hi {
+			hi = b.Int64
+		}
+	}
+	if lo == 0 && hi == 0 {
+		return nil
+	}
+	in.dupSrc = map[string]bool{}
+	for _, src := range sources {
+		in.dupSrc[src] = true
+	}
+	in.dupLo, in.dupHi = lo, hi
+	stmt, err := in.tx.Prepare(`SELECT source, lat, lon FROM points WHERE ts = ?`)
+	if err != nil {
+		return err
+	}
+	in.dupStmt = stmt
+	return nil
+}
+
+// stored reports whether p is already there in one of the dedupe sources.
+func (in *Inserter) stored(p Point) (bool, error) {
+	if in.dupStmt == nil || p.TS < in.dupLo || p.TS > in.dupHi {
+		return false, nil
+	}
+	rows, err := in.dupStmt.Query(p.TS)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var src string
+		var lat, lon float64
+		if err := rows.Scan(&src, &lat, &lon); err != nil {
+			return false, err
+		}
+		if in.dupSrc[src] && haversine(lat, lon, p.Lat, p.Lon) <= importDupRadiusM {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (s *Store) NewInserter() (*Inserter, error) {
@@ -193,11 +292,26 @@ func (in *Inserter) begin() error {
 		return err
 	}
 	in.tx, in.stmt, in.pending = tx, stmt, 0
+	if in.dupSrc != nil {
+		ds, err := tx.Prepare(`SELECT source, lat, lon FROM points WHERE ts = ?`)
+		if err != nil {
+			stmt.Close()
+			tx.Rollback()
+			return err
+		}
+		in.dupStmt = ds
+	}
 	return nil
 }
 
 func (in *Inserter) Add(p Point) error {
 	in.Seen++
+	if dup, err := in.stored(p); err != nil {
+		return err
+	} else if dup {
+		in.Duplicates++
+		return nil
+	}
 	res, err := in.stmt.Exec(p.Source, p.TS, p.Lat, p.Lon, p.Alt, p.Acc, p.Speed, p.Batt, nullStr(p.Activity))
 	if err != nil {
 		return err
@@ -217,6 +331,10 @@ func (in *Inserter) Add(p Point) error {
 
 func (in *Inserter) commit() error {
 	in.stmt.Close()
+	if in.dupStmt != nil {
+		in.dupStmt.Close()
+		in.dupStmt = nil
+	}
 	return in.tx.Commit()
 }
 
@@ -224,6 +342,10 @@ func (in *Inserter) Close() error { return in.commit() }
 
 func (in *Inserter) Abort() {
 	in.stmt.Close()
+	if in.dupStmt != nil {
+		in.dupStmt.Close()
+		in.dupStmt = nil
+	}
 	in.tx.Rollback()
 }
 
@@ -271,13 +393,14 @@ func (s *Store) PointsRaw(sources []string, from, to int64, fn func(Point)) erro
 // The filter only works on one person's points, so a read of everyone's is never filtered.
 func (s *Store) pointsOpt(sources []string, from, to int64, glitch bool, fn func(Point), onStray func(p, near Point)) error {
 	q, args := sourceFilter(`SELECT id, source, ts, lat, lon, alt, acc, speed, COALESCE(activity, '') FROM points WHERE ts >= ? AND ts < ?`, []any{from, to}, sources)
-	// Live recording first, so when two copies tie it is the one that stays.
-	q += ` ORDER BY ts, (source LIKE 'import:%')`
+	// Live recording first, so when two copies tie it is the one that stays; then the id, so fixes with the
+	// same second always come in the same order and every load of a range gives the same answer.
+	q += ` ORDER BY ts, (source LIKE 'import:%'), id`
 	var dup *dupFilter
 	if sources != nil && len(sources) > 1 {
 		dup = &dupFilter{}
 	}
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.rdb.Query(q, args...)
 	if err != nil {
 		return err
 	}
@@ -308,9 +431,9 @@ func (s *Store) pointsOpt(sources []string, from, to int64, glitch bool, fn func
 
 // FullPoints is Points with every column, used by export.
 func (s *Store) FullPoints(sources []string, from, to int64, fn func(Point) error) error {
-	q, args := sourceFilter(`SELECT source, ts, lat, lon, alt, acc, speed, batt FROM points WHERE ts >= ? AND ts < ?`, []any{from, to}, sources)
-	q += ` ORDER BY ts`
-	rows, err := s.db.Query(q, args...)
+	q, args := sourceFilter(`SELECT source, ts, lat, lon, alt, acc, speed, batt, activity FROM points WHERE ts >= ? AND ts < ?`, []any{from, to}, sources)
+	q += ` ORDER BY ts, id`
+	rows, err := s.rdb.Query(q, args...)
 	if err != nil {
 		return err
 	}
@@ -318,10 +441,11 @@ func (s *Store) FullPoints(sources []string, from, to int64, fn func(Point) erro
 	for rows.Next() {
 		var p Point
 		var alt, acc, speed, batt sql.NullFloat64
-		if err := rows.Scan(&p.Source, &p.TS, &p.Lat, &p.Lon, &alt, &acc, &speed, &batt); err != nil {
+		var act sql.NullString
+		if err := rows.Scan(&p.Source, &p.TS, &p.Lat, &p.Lon, &alt, &acc, &speed, &batt, &act); err != nil {
 			return err
 		}
-		p.Alt, p.Acc, p.Speed, p.Batt = nf(alt), nf(acc), nf(speed), nf(batt)
+		p.Alt, p.Acc, p.Speed, p.Batt, p.Activity = nf(alt), nf(acc), nf(speed), nf(batt), act.String
 		if err := fn(p); err != nil {
 			return err
 		}
@@ -340,9 +464,9 @@ func nf(n sql.NullFloat64) *float64 {
 // PointBefore returns the last fix before ts for a source, if any.
 func (s *Store) PointBefore(sources []string, ts int64) (*Point, error) {
 	q, args := sourceFilter(`SELECT source, ts, lat, lon FROM points WHERE ts < ?`, []any{ts}, sources)
-	q += ` ORDER BY ts DESC LIMIT 1`
+	q += ` ORDER BY ts DESC, id DESC LIMIT 1`
 	var p Point
-	err := s.db.QueryRow(q, args...).Scan(&p.Source, &p.TS, &p.Lat, &p.Lon)
+	err := s.rdb.QueryRow(q, args...).Scan(&p.Source, &p.TS, &p.Lat, &p.Lon)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -359,8 +483,57 @@ type SourceInfo struct {
 	Last   int64  `json:"last"`
 }
 
+// Sources is every source with its point count and time span. Counting reads every point, so the answer is
+// remembered for up to sourcesTTL, and forgotten at once when history changes (an import, a delete, an
+// edit); only live recording can make it a few points behind.
 func (s *Store) Sources() ([]SourceInfo, error) {
-	rows, err := s.db.Query(`SELECT source, COUNT(*), MIN(ts), MAX(ts) FROM points GROUP BY source ORDER BY MAX(ts) DESC`)
+	gen := historyGen.Load()
+	s.srcMu.Lock()
+	if s.srcCache != nil && s.srcGen == gen && time.Since(s.srcAt) < sourcesTTL {
+		out := append([]SourceInfo(nil), s.srcCache...)
+		s.srcMu.Unlock()
+		return out, nil
+	}
+	s.srcMu.Unlock()
+	out, err := s.sourcesNow()
+	if err != nil {
+		return nil, err
+	}
+	s.srcMu.Lock()
+	s.srcCache, s.srcGen, s.srcAt = out, gen, time.Now()
+	s.srcMu.Unlock()
+	return append([]SourceInfo(nil), out...), nil
+}
+
+const sourcesTTL = 30 * time.Second
+
+// forgetSources drops the remembered Sources() answer.
+func (s *Store) forgetSources() {
+	s.srcMu.Lock()
+	s.srcCache = nil
+	s.srcMu.Unlock()
+}
+
+// SourceExists reports whether any point, import record or owner uses a source name (index lookups only).
+func (s *Store) SourceExists(src string) bool {
+	var one int
+	if s.db.QueryRow(`SELECT 1 FROM points WHERE source = ? LIMIT 1`, src).Scan(&one) == nil {
+		return true
+	}
+	if s.db.QueryRow(`SELECT 1 FROM imports WHERE source = ? LIMIT 1`, src).Scan(&one) == nil {
+		return true
+	}
+	return s.db.QueryRow(`SELECT 1 FROM user_sources WHERE source = ? LIMIT 1`, src).Scan(&one) == nil
+}
+
+// SourceSpan is the time of a source's first and last point and how many it has (index only, no table scan).
+func (s *Store) SourceSpan(src string) (first, last, count int64) {
+	s.rdb.QueryRow(`SELECT COALESCE(MIN(ts), 0), COALESCE(MAX(ts), 0), COUNT(*) FROM points WHERE source = ?`, src).Scan(&first, &last, &count)
+	return
+}
+
+func (s *Store) sourcesNow() ([]SourceInfo, error) {
+	rows, err := s.rdb.Query(`SELECT source, COUNT(*), MIN(ts), MAX(ts) FROM points GROUP BY source ORDER BY MAX(ts) DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -377,13 +550,42 @@ func (s *Store) Sources() ([]SourceInfo, error) {
 }
 
 func (s *Store) DeleteSource(source string) (int64, error) {
-	res, err := s.db.Exec(`DELETE FROM points WHERE source = ?`, source)
+	defer s.forgetSources()
+	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
-	s.db.Exec(`DELETE FROM imports WHERE source = ?`, source)
-	s.db.Exec(`DELETE FROM user_sources WHERE source = ?`, source)
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM points WHERE source = ?`, source)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`DELETE FROM imports WHERE source = ?`, source); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec(`DELETE FROM user_sources WHERE source = ?`, source); err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, tx.Commit()
+}
+
+// DeleteSourceSince removes only the points of a source with an id above minID: what one import run added
+// to a source that already existed (a canceled import must not take earlier points with it).
+func (s *Store) DeleteSourceSince(source string, minID int64) (int64, error) {
+	defer s.forgetSources()
+	res, err := s.db.Exec(`DELETE FROM points WHERE source = ? AND id > ?`, source, minID)
+	if err != nil {
+		return 0, err
+	}
 	return res.RowsAffected()
+}
+
+// MaxPointID is the highest point id in use (0 when there are none).
+func (s *Store) MaxPointID() int64 {
+	var id int64
+	s.db.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM points`).Scan(&id)
+	return id
 }
 
 // DayCounts returns number of points per local calendar day in [from, to).
@@ -546,6 +748,12 @@ func (s *Store) RenamePlace(id int64, name string) error {
 	return err
 }
 
+// PlaceExists reports whether a place with this id exists.
+func (s *Store) PlaceExists(id int64) bool {
+	var one int
+	return s.db.QueryRow(`SELECT 1 FROM places WHERE id = ?`, id).Scan(&one) == nil
+}
+
 // UpdatePlace changes a place's name, radius and/or group; an empty name or a nil radius or group is left as it is.
 func (s *Store) UpdatePlace(id int64, name string, radius *float64, group *string) error {
 	if group != nil {
@@ -566,9 +774,25 @@ func (s *Store) UpdatePlace(id int64, name string, radius *float64, group *strin
 	return nil
 }
 
-func (s *Store) DeletePlace(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM places WHERE id = ?`, id)
-	return err
+// DeletePlace removes a place and what hangs on its id (its note), in one step, so a place created later
+// with the same id starts clean. found is false when there was no such place.
+func (s *Store) DeletePlace(id int64) (found bool, err error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM places WHERE id = ?`, id)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+	if _, err := tx.Exec(`DELETE FROM notes WHERE kind = 'place' AND ref = ?`, fmt.Sprintf("place:%d", id)); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 // PlaceNear reports whether any named place lies within meters of a point.

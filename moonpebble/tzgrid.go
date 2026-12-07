@@ -70,7 +70,8 @@ func loadTZGrid() *tzGrid {
 func zoneAt(lat, lon float64) string {
 	tzOnce.Do(func() { tzG = loadTZGrid() })
 	g := tzG
-	if g == nil || lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+	// Written so NaN fails too: every comparison with NaN is false.
+	if g == nil || !(lat >= -90 && lat <= 90) || !(lon >= -180 && lon <= 180) {
 		return ""
 	}
 	row := int((90 - lat) / g.step)
@@ -145,6 +146,10 @@ func (s *Server) handleTZ(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, fmt.Errorf("lat and lon required"))
 		return
 	}
+	if !validLatLon(lat, lon) {
+		httpErr(w, 400, fmt.Errorf("lat must be between -90 and 90 and lon between -180 and 180"))
+		return
+	}
 	writeJSON(w, map[string]string{"tz": zoneAt(lat, lon)})
 }
 
@@ -152,9 +157,9 @@ func (s *Server) handleTZ(w http.ResponseWriter, r *http.Request) {
 // places at once (the replay scrubber names the zone of each stretch of the day this way).
 func (s *Server) handleTZBatch(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Cells [][2]float64 `json:"cells"`
+		Cells [][]float64 `json:"cells"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil || in.Cells == nil {
 		httpErr(w, 400, fmt.Errorf("cells required"))
 		return
 	}
@@ -164,7 +169,16 @@ func (s *Server) handleTZBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]string, len(in.Cells))
 	for i, c := range in.Cells {
+		if len(c) != 2 || !validLatLon(c[0], c[1]) {
+			httpErr(w, 400, fmt.Errorf("each cell must be [lat, lon] (place %d is not)", i+1))
+			return
+		}
 		out[i] = zoneAt(c[0], c[1])
 	}
 	writeJSON(w, map[string][]string{"tz": out})
+}
+
+// validLatLon reports whether lat/lon are finite and in range (NaN and Inf fail).
+func validLatLon(lat, lon float64) bool {
+	return lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
 }

@@ -38,6 +38,7 @@ type importJob struct {
 	Waiting bool   // another import is running; this one starts after it
 	Result  *importResponse
 	Err     string
+	NoRetry bool // the failure is in the file itself: trying again cannot help
 	cancel  atomic.Bool
 	ended   time.Time
 }
@@ -47,12 +48,22 @@ type jobView struct {
 	Waiting bool            `json:"waiting,omitempty"`
 	Result  *importResponse `json:"result,omitempty"`
 	Error   string          `json:"error,omitempty"`
+	NoRetry bool            `json:"no_retry,omitempty"` // with state "failed": the file itself is the problem
 }
 
 func (j *importJob) view() jobView {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return jobView{State: j.State, Waiting: j.Waiting, Result: j.Result, Error: j.Err}
+	return jobView{State: j.State, Waiting: j.Waiting, Result: j.Result, Error: j.Err, NoRetry: j.NoRetry}
+}
+
+// uploadLocks keeps the pieces of one upload in order: a retried piece that arrives while the first try is
+// still being written must not append beside it.
+var uploadLocks sync.Map // upload id -> *sync.Mutex
+
+func uploadLock(id string) *sync.Mutex {
+	m, _ := uploadLocks.LoadOrStore(id, &sync.Mutex{})
+	return m.(*sync.Mutex)
 }
 
 func (j *importJob) set(fn func(*importJob)) {
@@ -91,6 +102,9 @@ func (s *Server) handleImportChunk(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 400, "offset required", nil)
 		return
 	}
+	mu := uploadLock(id)
+	mu.Lock()
+	defer mu.Unlock()
 	if j := s.job(id); j != nil {
 		v := j.view()
 		if v.State == "canceled" {
@@ -193,7 +207,7 @@ func (s *Server) runImportJob(job *importJob, part, name, user, source string, o
 		case errors.Is(err, errImportCanceled):
 			j.State = "canceled"
 		case err != nil:
-			j.State, j.Err = "failed", err.Error()
+			j.State, j.Err, j.NoRetry = "failed", err.Error(), importNoRetry(err)
 			log.Printf("import %q: %v", name, err)
 		default:
 			j.State, j.Result = "done", &res
@@ -228,7 +242,13 @@ func (s *Server) handleImportCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Still being uploaded: drop what arrived, and refuse the pieces that are still on their way.
-	os.Remove(filepath.Join(s.uploadDir(), id+".part"))
+	mu := uploadLock(id)
+	mu.Lock()
+	defer mu.Unlock()
+	if err := os.Remove(filepath.Join(s.uploadDir(), id+".part")); err != nil {
+		httpErr(w, 404, fmt.Errorf("no such import"))
+		return
+	}
 	s.jobsMu.Lock()
 	s.jobs[id] = &importJob{State: "canceled", ended: time.Now()}
 	s.jobsMu.Unlock()
@@ -250,6 +270,7 @@ func (s *Server) uploadJanitor(ctx context.Context) {
 			j.mu.Lock()
 			if !j.ended.IsZero() && time.Since(j.ended) > time.Hour {
 				delete(s.jobs, id)
+				uploadLocks.Delete(id)
 			}
 			j.mu.Unlock()
 		}

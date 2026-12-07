@@ -32,3 +32,5 @@ Plain JSON, no auth. Relative to the add-on or host root. `user=<id>` selects a 
 ```sh
 curl -X POST --data-binary @Timeline.json "http://ha:3581/api/import?name=Timeline.json&user=1"
 ```
+
+**Errors and limits.** A missing or non-numeric `user` is `400`, an unknown one `404`; unknown ids on places, notes, trips and the like are `404`, malformed ones `400`; an unknown `/api/` route is a JSON `404` and a wrong method a JSON `405`. `GET api/tracks` keeps the newest 400 days of a long range and says so with `X-Tracks-Truncated: 1` (and `X-Tracks-From`). Saving a trip that already exists (same person, start and end) returns it with `X-Trip-Existing: 1`. `GET api/day` marks a day with no fixes `no_data: true`. An import result carries `duplicates` (also counted in `skipped`), and a failure the file itself causes carries `no_retry: true`.

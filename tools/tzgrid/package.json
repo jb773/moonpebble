@@ -1,7 +1,0 @@
-{
-  "name": "tzgrid",
-  "private": true,
-  "type": "module",
-  "description": "Builds moonpebble/tzgrid.bin: a coordinate -> IANA time zone grid, from the CC0 tz-lookup data",
-  "devDependencies": { "tz-lookup": "6.1.25" }
-}

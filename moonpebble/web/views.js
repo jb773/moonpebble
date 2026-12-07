@@ -1,20 +1,30 @@
 // Trips and Stats pages: a lighter take on Dawarich's trips, stats and
 // insights. Charts are plain SVG/HTML, colors come from the validated mode
 // palette and the theme, and every chart has hover detail and a text twin.
-import { $, $$, esc, api, toast, icon, S, store, groupTrips, currentUser, fmt, dist, durShort, mode, modeVar, MODES, haversine, hm, ymdOf, loader } from "./util.js"
+import { $, $$, esc, api, toast, icon, S, store, groupTrips, currentUser, fmt, dist, durShort, mode, modeVar, MODES, haversine, hm, ymdOf, loader, num, attempt, dayBounds } from "./util.js"
 import { makeMap, showPeriod } from "./app.js"
 import { tripPicture, releaseThumbs } from "./tripthumbs.js"
 import { openPlaceEditor } from "./placeedit.js"
 
 let tripMap = null
+// Every render of these pages takes a token; leaving them, or a newer render, makes the older one stale, so an
+// answer that arrives late (another trip, year or person) is dropped instead of painting over the page.
+let viewToken = 0
 export function leaveViews() {
+  viewToken++
   tripMap?.remove()
   tripMap = null
   thumbWatch?.disconnect()
   thumbWatch = null
   releaseThumbs()
+  hideTip()
 }
 let thumbWatch = null
+// A failed load: what went wrong, and a way to try again (instead of a loader that spins for ever).
+function failCard(root, title, err, retry) {
+  root.innerHTML = `<div class="data-inner"><div class="page-head"><h1>${esc(title)}</h1></div><div class="card"><p class="text-error">${icon("circle-alert", "w-4")} ${esc(err?.message || String(err))}</p><p><button type="button" class="btn btn-sm" data-retry>${icon("refresh-cw", "w-4")} Try again</button></p></div></div>`
+  root.querySelector("[data-retry]").onclick = retry
+}
 
 const dshort = (ts) => fmt.short.format(new Date(ts * 1000))
 // "Dec 1 – Dec 4", or just "Dec 1" for a trip within one day.
@@ -74,7 +84,7 @@ function suggCard(sugg, u) {
           ? `<input class="input input-sm sugg__input" data-name-input value="${esc(t.name)}" maxlength="80" aria-label="Trip name">
              <div class="sugg__chips">${(t.names || []).filter((n) => n !== t.name).map((n) => `<button type="button" class="chip" data-chip="${esc(n)}">${esc(n)}</button>`).join("")}</div>`
           : `<button type="button" class="sugg__name" data-edit-name title="Rename">${esc(t.name)}<span class="sugg__pencil">${icon("pencil", "w-3")}</span></button>`}
-        <small>${tripSpan(t.start, t.end)} · ${t.days} ${t.days === 1 ? "day" : "days"} · up to ${dist(t.farthest_km * 1000)} away</small>
+        <small>${tripSpan(t.start, t.end)} · ${num(t.days)} ${t.days === 1 ? "day" : "days"} · up to ${dist(t.farthest_km * 1000)} away</small>
       </div>
       <div class="row-tight"><button class="btn btn-ghost btn-xs" data-map-toggle aria-expanded="${t.mapOpen ? "true" : "false"}">${icon("map", "w-3")} ${t.mapOpen ? "Hide map" : "Map"}</button><button class="btn btn-ghost btn-xs" data-dismiss="${i}">Dismiss</button><button class="btn btn-outline btn-xs" data-addsugg="${i}">Add</button></div>
       ${t.mapOpen ? `<div class="sugg__map" data-sugg-map aria-label="Map of ${esc(t.name)}"></div>` : ""}
@@ -96,12 +106,12 @@ function tripCard(t) {
     ${routeSVG(t.route)}
     <div class="trip-card__body"><b>${esc(t.name)}</b>
       <small>${tripSpan(t.start, t.end)}</small>
-      <div class="trip-card__stats"><span>${dist(t.distance_m)}</span><span>${t.days || dayCount(t)} ${(t.days || dayCount(t)) === 1 ? "day" : "days"}</span>${n ? `<span>${n} ${n === 1 ? "country" : "countries"}</span>` : ""}</div>
+      <div class="trip-card__stats"><span>${dist(t.distance_m)}</span><span>${num(t.days || dayCount(t))} ${(t.days || dayCount(t)) === 1 ? "day" : "days"}</span>${n ? `<span>${n} ${n === 1 ? "country" : "countries"}</span>` : ""}</div>
       ${n ? `<div class="chip-list">${t.countries.slice(0, 4).map((c) => `<span class="chip">${esc(c)}</span>`).join("")}</div>` : ""}
     </div></a>
     <button type="button" class="trip-card__map btn btn-xs" data-trip-map="${t.id}" title="Scroll through this trip on the map and timeline">${icon("map", "w-3")} Map</button></div>`
 }
-const tripsWord = (n) => `${n} ${n === 1 ? "trip" : "trips"}`
+const tripsWord = (n) => `${num(n)} ${n === 1 ? "trip" : "trips"}`
 function tripList(trips, by) {
   if (!trips.length) return `<div class="card empty-card">${icon("luggage", "empty-card__icon")}<p><b>No trips yet</b></p><p class="muted text-sm">Create one, or add a suggestion above. Trips group days into a story with a route, places and countries.</p></div>`
   const grid = (list) => `<div class="trip-grid">${list.map(tripCard).join("")}</div>`
@@ -143,10 +153,17 @@ export async function renderTrips(id) {
   const u = currentUser()
   if (!u) { root.innerHTML = `<div class="data-inner"><div class="card"><p class="muted">No people yet.</p></div></div>`; return }
   if (id) return renderTrip(Number(id))
+  const token = viewToken
+  const live = () => token === viewToken && currentUser()?.id === u.id && !$("#page-trips").hidden
   root.innerHTML = `<div class="data-inner"><div class="page-head"><h1>Trips</h1></div><div class="card">${loader("Loading trips…")}</div></div>`
   let tripsBy = store.get("tripsBy", "month")
   // The trips come first; the suggestions look through two years of days and fill in when they are ready.
-  let trips = await api(`api/trips?user=${u.id}`)
+  let trips
+  try { trips = await api(`api/trips?user=${u.id}`) } catch (err) {
+    if (live()) failCard(root, "Trips", err, () => renderTrips())
+    return
+  }
+  if (!live()) return
   const sugg = []
   const suggBox = () => $("#sugg-box")
   const drawSugg = () => {
@@ -164,9 +181,11 @@ export async function renderTrips(id) {
     if (!host) { tripMap?.remove(); tripMap = null; mounted = null; return }
     if (mounted === open && tripMap && host.contains(tripMap.getContainer())) return
     tripMap?.remove()
+    tripMap = null
     mounted = open
     const { map, maplibregl } = await makeMap(host)
-    if (mounted !== open || !host.isConnected) { map.remove(); return }
+    if (mounted !== open || !host.isConnected || !live()) { map.remove(); return }
+    tripMap?.remove()
     tripMap = map
     const pts = decodePolyline(open.route)
     const draw = () => {
@@ -201,7 +220,8 @@ export async function renderTrips(id) {
     })
   }
   if (S.prefs.trips !== false) {
-    api(`api/trips/suggest?user=${u.id}`).then((list) => { if (location.hash === "#trips") { sugg.splice(0, sugg.length, ...list.map((t) => ({ ...t, picked: true, editing: false, mapOpen: false }))); drawSugg() } }).catch(() => {})
+    // Only for the page that asked: not after switching person, opening a trip or leaving.
+    api(`api/trips/suggest?user=${u.id}`).then((list) => { if (live() && location.hash === "#trips") { sugg.splice(0, sugg.length, ...list.map((t) => ({ ...t, picked: true, editing: false, mapOpen: false }))); drawSugg() } }).catch(() => {})
   }
   root.innerHTML = `<div class="data-inner">
     <div class="page-head"><h1>Trips</h1><button class="btn btn-primary btn-sm" id="new-trip">${icon("plus", "w-4")} New trip</button></div>
@@ -209,7 +229,7 @@ export async function renderTrips(id) {
     ${trips.length > 1 ? `<div class="trip-by" role="group" aria-label="Group trips by">${[["month", "By month"], ["year", "By year"], ["all", "All"]].map(([k, l]) => `<button type="button" class="btn btn-xs ${tripsBy === k ? "btn-primary" : "btn-ghost"}" data-by="${k}" aria-pressed="${tripsBy === k}">${l}</button>`).join("")}</div>` : ""}
     <div id="trip-list">${tripList(trips, tripsBy)}</div></div>`
   $("#new-trip").onclick = () => tripDialog({ user_id: u.id })
-  const paint = () => { $("#trip-list").innerHTML = tripList(trips, tripsBy); watchThumbs(trips) }
+  const paint = () => { if (!live()) return; $("#trip-list").innerHTML = tripList(trips, tripsBy); watchThumbs(trips) }
   paint()
   root.onclick = async (e) => {
     const by = e.target.closest("[data-by]")
@@ -285,31 +305,53 @@ export async function renderTrips(id) {
   root.onmousedown = (e) => { if (e.target.closest("[data-chip]")) e.preventDefault() }
   root.onfocusout = (e) => { if (e.target.matches?.("[data-name-input]") && e.target.isConnected) { keepName(e.target); drawSugg() } }
 
+  // One add or dismiss at a time: a double click must not make the same trip twice. The buttons are disabled
+  // while it runs and come back with the redraw.
+  let busy = false
+  const lock = () => { busy = true; $$("#sugg-box button, #sugg-box input").forEach((b) => (b.disabled = true)) }
   async function addSugg(list) {
-    if (!list.length) return
+    if (!list.length || busy) return
+    lock()
     const made = []
-    for (const t of list) {
-      try { made.push(await api("api/trips", { method: "POST", body: { user_id: u.id, name: (t.name || t.names?.[0] || "Trip").trim(), start: t.start, end: t.end } })) } catch (err) { toast(err.message, "error") }
+    try {
+      for (const t of list) {
+        try { made.push({ t, saved: await api("api/trips", { method: "POST", body: { user_id: u.id, name: (t.name || t.names?.[0] || "Trip").trim(), start: t.start, end: t.end } }) }) } catch (err) { toast(`Couldn't add “${t.name}”: ${err.message}`, "error") }
+      }
+      if (!made.length) return
+      const gone = new Set(made.map((m) => m.t.start))
+      sugg.splice(0, sugg.length, ...sugg.filter((t) => !gone.has(t.start)))
+      const had = trips.length
+      const saved = made.map((m) => m.saved)
+      toast(saved.length === 1 ? `Added “${saved[0].name}”` : `Added ${saved.length} trips`, "success", {
+        label: "Undo",
+        fn: async () => {
+          for (const m of saved) await attempt(() => api(`api/trips/${m.id}`, { method: "DELETE" }), `Couldn't remove “${m.name}”`)
+          if (!$("#page-trips").hidden && location.hash === "#trips") renderTrips()
+        },
+      })
+      trips = await api(`api/trips?user=${u.id}`).catch(() => trips)
+      if (!live()) return
+      if (had < 2 && trips.length > 1) { busy = false; return renderTrips() }
+      paint()
+    } finally {
+      busy = false
+      if (live()) drawSugg()
     }
-    if (!made.length) return
-    const gone = new Set(list.slice(0, made.length).map((t) => t.start))
-    sugg.splice(0, sugg.length, ...sugg.filter((t) => !gone.has(t.start)))
-    const had = trips.length
-    trips = await api(`api/trips?user=${u.id}`)
-    drawSugg()
-    if (had < 2 && trips.length > 1) renderTrips()
-    else paint()
-    toast(made.length === 1 ? `Added “${made[0].name}”` : `Added ${made.length} trips`, "success", {
-      label: "Undo",
-      fn: async () => { for (const m of made) await api(`api/trips/${m.id}`, { method: "DELETE" }).catch(() => {}); renderTrips() },
-    })
   }
   async function dismissSugg(list) {
-    if (!list.length) return
-    for (const t of list) await api(`api/trips/suggest?user=${u.id}&dismiss=${ymdOf(new Date(t.start * 1000))}`).catch(() => {})
-    const gone = new Set(list.map((t) => t.start))
-    sugg.splice(0, sugg.length, ...sugg.filter((t) => !gone.has(t.start)))
-    drawSugg()
+    if (!list.length || busy) return
+    lock()
+    try {
+      const gone = new Set()
+      for (const t of list) {
+        const ok = await attempt(() => api(`api/trips/suggest?user=${u.id}&dismiss=${ymdOf(new Date(t.start * 1000))}`), `Couldn't dismiss “${t.name}”`)
+        if (ok !== undefined) gone.add(t.start)
+      }
+      sugg.splice(0, sugg.length, ...sugg.filter((t) => !gone.has(t.start)))
+    } finally {
+      busy = false
+      if (live()) drawSugg()
+    }
   }
 }
 
@@ -321,44 +363,67 @@ function tripDialog(t) {
     dlg.id = "trip-dialog"
     document.body.appendChild(dlg)
   }
-  const day = (ts) => (ts ? new Date(ts * 1000).toISOString().slice(0, 10) : "")
+  // Calendar days in the display time zone (the one days are cut in everywhere). A trip ends at 23:59:59 of its
+  // last day, or at midnight after it: either way the last day is the one just before the end.
+  const day = (ts) => (ts ? ymdOf(new Date(ts * 1000)) : "")
+  const lastDay = (t2) => (t2.end ? day(Math.max(t2.start || t2.end, t2.end - 1)) : "")
   dlg.innerHTML = `<form class="modal-box" id="trip-form">
     <h3 class="modal-title">${t.id ? "Edit trip" : "New trip"}</h3>
     <label class="form-row form-row--stack"><span class="label-text">Name</span><input class="input" name="name" required value="${esc(t.name || "")}" placeholder="Summer in Lisbon"></label>
     <div class="grid-2"><label class="form-row form-row--stack"><span class="label-text">From</span><input class="input" type="date" name="start" required value="${day(t.start)}"></label>
-      <label class="form-row form-row--stack"><span class="label-text">To</span><input class="input" type="date" name="end" required value="${day(t.end)}"></label></div>
+      <label class="form-row form-row--stack"><span class="label-text">To</span><input class="input" type="date" name="end" required value="${lastDay(t)}"></label></div>
     <label class="form-row form-row--stack"><span class="label-text">Notes</span><textarea class="input textarea" name="notes" rows="3">${esc(t.notes || "")}</textarea></label>
     <div class="modal-action">${t.id ? `<button type="button" class="btn btn-ghost btn-error btn-sm" id="trip-del" style="margin-right:auto">${icon("trash-2", "w-4")} Delete</button>` : ""}
-      <button type="button" class="btn btn-sm" id="trip-cancel">Cancel</button><button class="btn btn-primary btn-sm">${t.id ? "Save" : "Create"}</button></div></form>
+      <button type="button" class="btn btn-sm" id="trip-cancel">Cancel</button><button class="btn btn-primary btn-sm" id="trip-save">${t.id ? "Save" : "Create"}</button></div></form>
     <form method="dialog" class="modal-backdrop"><button>Close</button></form>`
   dlg.showModal()
+  // While saving or deleting, every button waits, so a double click can't make or remove a trip twice.
+  let busy = false
+  const hold = (on) => { busy = on; $$("#trip-form button").forEach((b) => (b.disabled = on)) }
   $("#trip-cancel").onclick = () => dlg.close()
   if ($("#trip-del")) $("#trip-del").onclick = async () => {
-    if (!confirm(`Delete “${t.name}”? Its points stay.`)) return
-    await api(`api/trips/${t.id}`, { method: "DELETE" })
-    dlg.close()
-    location.hash = "#trips"
+    if (busy || !confirm(`Delete “${t.name}”? Its points stay.`)) return
+    hold(true)
+    try {
+      await api(`api/trips/${t.id}`, { method: "DELETE" })
+      dlg.close()
+      toast(`Deleted “${t.name}”`, "success")
+      if (location.hash === "#trips") renderTrips()
+      else location.hash = "#trips"
+    } catch (err) { toast(`Couldn't delete the trip: ${err.message}`, "error"); hold(false) }
   }
   $("#trip-form").onsubmit = async (e) => {
     e.preventDefault()
+    if (busy) return
     const f = new FormData(e.target)
-    const [y1, m1, d1] = f.get("start").split("-").map(Number)
-    const [y2, m2, d2] = f.get("end").split("-").map(Number)
-    const body = { user_id: t.user_id, name: f.get("name"), notes: f.get("notes"), start: new Date(y1, m1 - 1, d1).getTime() / 1000, end: new Date(y2, m2 - 1, d2, 23, 59, 59).getTime() / 1000 }
+    let [a, b] = [f.get("start"), f.get("end")]
+    if (a > b) [a, b] = [b, a]
+    // From midnight at the start of the first day to the last second of the last one, in the display time zone.
+    const body = { user_id: t.user_id, name: f.get("name"), notes: f.get("notes"), start: Math.floor(dayBounds(a)[0].getTime() / 1000), end: Math.floor(dayBounds(b)[1].getTime() / 1000) }
+    hold(true)
     try {
       const saved = await api(t.id ? `api/trips/${t.id}` : "api/trips", { method: t.id ? "PUT" : "POST", body })
       dlg.close()
       if (location.hash === `#trips/${saved.id}`) renderTrip(saved.id)
       else location.hash = `#trips/${saved.id}`
-    } catch (err) { toast(err.message, "error") }
+    } catch (err) { toast(err.message, "error"); hold(false) }
   }
 }
 
 async function renderTrip(id) {
+  leaveViews() // the previous trip's map goes first (Save on a trip page renders it again)
+  const token = viewToken
+  const live = () => token === viewToken && !$("#page-trips").hidden
   const root = $("#page-trips")
   root.innerHTML = `<div class="data-inner"><div class="card">${loader("Loading trip…")}</div></div>`
   let d
-  try { d = await api(`api/trips/${id}`) } catch (e) { root.innerHTML = `<div class="data-inner"><div class="card">${esc(e.message)}</div></div>`; return }
+  try { d = await api(`api/trips/${id}`) } catch (e) {
+    if (!live()) return
+    root.innerHTML = `<div class="data-inner"><a class="link text-sm" href="#trips">${icon("arrow-left", "w-4")} All trips</a><div class="card"><p class="text-error">${icon("circle-alert", "w-4")} ${esc(e.message)}</p><p><button type="button" class="btn btn-sm" data-retry>${icon("refresh-cw", "w-4")} Try again</button></p></div></div>`
+    root.querySelector("[data-retry]").onclick = () => renderTrip(id)
+    return
+  }
+  if (!live()) return
   const t = d.trip
   const total = Object.values(t.modes).reduce((a, b) => a + b, 0)
   root.innerHTML = `<div class="trip-page">
@@ -369,9 +434,9 @@ async function renderTrip(id) {
       <p class="muted">${tripSpan(t.start, t.end)}</p>
       <div class="stat-tiles stat-tiles--4">
         <div class="stat-tile"><span class="stat-tile__label">Distance</span><b>${dist(t.distance_m)}</b></div>
-        <div class="stat-tile"><span class="stat-tile__label">Days</span><b>${t.days}</b></div>
-        <div class="stat-tile"><span class="stat-tile__label">Places</span><b>${d.places.length}</b></div>
-        <div class="stat-tile"><span class="stat-tile__label">Countries</span><b>${t.countries.length}</b></div>
+        <div class="stat-tile"><span class="stat-tile__label">Days</span><b>${num(t.days)}</b></div>
+        <div class="stat-tile"><span class="stat-tile__label">Places</span><b>${num(d.places.length)}</b></div>
+        <div class="stat-tile"><span class="stat-tile__label">Countries</span><b>${num(t.countries.length)}</b></div>
       </div>
       ${t.countries.length || t.cities.length ? `<div class="chip-list">${t.countries.map((c) => `<span class="chip">${icon("earth", "w-3")}${esc(c)}</span>`).join("")}${t.cities.slice(0, 12).map((c) => `<span class="chip">${icon("building", "w-3")}${esc(c)}</span>`).join("")}</div>` : ""}
       ${t.notes ? `<p class="trip-notes">${esc(t.notes)}</p>` : ""}
@@ -382,17 +447,21 @@ async function renderTrip(id) {
         <span class="trip-days__places">${esc(day.places.join(" → ")) || '<span class="muted">No visits</span>'}</span>
         <span class="trip-days__dist">${dist(day.distance_m)}</span></a></li>`).join("")}</ol>
       <h3 class="section-title">Places</h3>
-      <ul class="place-list">${d.places.slice(0, 12).map((p, i) => `<li data-place="${i}"><span class="place-list__dot"></span><span class="place-list__name">${esc(p.name)}</span><span class="muted">${p.visits}× · ${durShort(p.duration_s)}</span></li>`).join("") || '<li class="muted">No places.</li>'}</ul>
+      <ul class="place-list">${d.places.slice(0, 12).map((p, i) => `<li data-place="${i}"><span class="place-list__dot"></span><span class="place-list__name">${esc(p.name)}</span><span class="muted">${num(p.visits)}× · ${durShort(p.duration_s)}</span></li>`).join("") || '<li class="muted">No places.</li>'}${d.places.length > 12 ? `<li class="muted">+${num(d.places.length - 12)} more (all are on the map)</li>` : ""}</ul>
     </div>
     <div class="trip-map" id="trip-map"></div>
   </div>`
   $("#trip-edit").onclick = () => tripDialog(t)
   $("#trip-open-map").onclick = () => showPeriod(t.start, Math.max(t.start, t.end - 1), t.user_id, { timeline: true })
-  const u = currentUser()
-  const { map, maplibregl } = await makeMap($("#trip-map"))
+  const host = $("#trip-map")
+  const { map, maplibregl } = await makeMap(host)
+  // Left, or moved on to another trip, while the map was being made: drop it rather than leak a WebGL context.
+  if (!live() || !host.isConnected) { map.remove(); return }
+  tripMap?.remove()
   tripMap = map
   map.on("load", async () => {
     const pts = await api(`api/points?${new URLSearchParams({ from: t.start, to: t.end + 1, user: t.user_id, max: 40000 })}`).catch(() => [])
+    if (tripMap !== map) return
     const segs = [], cur = []
     let line = []
     pts.forEach((p, i) => {
@@ -414,115 +483,178 @@ async function renderTrip(id) {
     const li = e.target.closest("[data-place]")
     if (!li) return
     const p = d.places[Number(li.dataset.place)]
-    map.easeTo({ center: [p.lon, p.lat], zoom: 14, duration: 700 })
+    if (tripMap === map) map.easeTo({ center: [p.lon, p.lat], zoom: 14, duration: 700 })
   }
-  void u
 }
 
 // ================================================================ stats
-// The stats page is all time unless a year is picked; places carry that range with them.
-let statsRange = "all"
+// The stats page is all time unless a year is picked; places carry that range with them. The range belongs to
+// one render: a slower answer for the year the user just left must not draw under the year now picked.
 const placeHref = (kind, name, range) => `#place/${kind}/${encodeURIComponent(name)}/${range}`
 export async function renderStats(arg) {
   leaveViews()
+  const token = viewToken
   const root = $("#page-stats")
   const u = currentUser()
   if (!u) { root.innerHTML = `<div class="data-inner"><div class="card"><p class="muted">No people yet.</p></div></div>`; return }
-  statsRange = /^\d{4}$/.test(arg || "") ? arg : "all"
+  const statsRange = /^\d{4}$/.test(arg || "") ? arg : "all"
+  const live = () => token === viewToken && currentUser()?.id === u.id && !$("#page-stats").hidden
   const isAll = statsRange === "all"
   root.innerHTML = `<div class="data-inner"><div class="page-head"><h1>Stats</h1></div><div class="card">${loader("Adding it all up…")}</div></div>`
-  const st = await api(`api/stats?user=${u.id}${isAll ? "" : `&year=${statsRange}`}`)
+  const base = `api/stats?user=${u.id}${isAll ? "" : `&year=${statsRange}`}`
+  // The numbers, charts and calendar come first; the long lists follow. Both come from the same cached answer.
+  let st
+  try { st = await api(`${base}&view=summary`) } catch (err) {
+    if (live()) failCard(root, "Stats", err, () => renderStats(arg))
+    return
+  }
+  if (!live()) return
+  let detailsErr = null
+  // Where the long lists go while they load, or what went wrong with a way to try again.
+  const waiting = () => (detailsErr ? `<p class="text-error text-sm">${icon("circle-alert", "w-4")} ${esc(detailsErr.message || String(detailsErr))}</p><p><button type="button" class="btn btn-sm" data-retry-stats>${icon("refresh-cw", "w-4")} Try again</button></p>` : loader(""))
+  const draw = (st, haveDetails) => {
+  hideTip()
   const T = st.totals
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
   const maxM = Math.max(1, ...st.months.map((m) => m.distance_m))
   const maxY = Math.max(1, ...st.by_year.map((y) => y.distance_m))
   const shareTotal = Object.values(st.time_shares).reduce((a, b) => a + b, 0) || 1
-  const SHARES = [["home", "At home", "var(--share-home)"], ["work", "At work", "var(--share-work)"], ["other", "Elsewhere", "var(--share-other)"], ["moving", "Moving", "var(--share-moving)"], ["untracked", "No data", "var(--share-none)"]]
+  // "At work 0%" only says that no place is in the Work group yet, so it is left out until there is time there.
+  const SHARES = [["home", "At home", "var(--share-home)"], ["work", "At work", "var(--share-work)"], ["other", "Elsewhere", "var(--share-other)"], ["moving", "Moving", "var(--share-moving)"], ["untracked", "No data", "var(--share-none)"]].filter(([k]) => k !== "work" || st.time_shares.work > 0)
   const modeTotal = st.modes.reduce((a, m) => a + m.distance_m, 0)
   root.innerHTML = `<div class="data-inner stats-page">
     <div class="page-head"><div><h1>Stats</h1><p class="muted">${esc(u.name)} · ${isAll ? "All time" : statsRange}</p></div>
       <div class="tabs"><a class="tab ${isAll ? "tab-active" : ""}" href="#stats/all">All time</a>${st.years.map((y) => `<a class="tab ${String(y) === statsRange ? "tab-active" : ""}" href="#stats/${y}">${y}</a>`).join("")}</div></div>
-    ${st.geocoding_pending ? `<div class="alert">${icon("loader-circle", "w-4 spin")} Looking up ${st.geocoding_pending} places; countries and cities fill in as addresses arrive.</div>` : ""}
+    ${st.geocoding_pending ? `<div class="alert">${icon("loader-circle", "w-4 spin")} Looking up ${num(st.geocoding_pending)} places; countries and cities fill in as addresses arrive.</div>` : ""}
     <div class="stat-tiles">
-      <div class="stat-tile"><span class="stat-tile__label">Distance</span><b>${dist(T.distance_m || 0)}</b><small>${(T.distance_m / 40075000).toFixed(2)}× around Earth</small></div>
-      <div class="stat-tile"><span class="stat-tile__label">Days tracked</span><b>${T.days || 0}</b><small>${durShort(T.moving_s || 0)} moving</small></div>
-      <div class="stat-tile"><span class="stat-tile__label">Places</span><b>${T.places || 0}</b><small>${T.visits || 0} visits</small></div>
-      <div class="stat-tile"><span class="stat-tile__label">Countries</span><b>${T.countries || 0}</b><small>${T.cities || 0} cities</small></div>
-      <div class="stat-tile"><span class="stat-tile__label">Trips</span><b>${T.trips || 0}</b><small><a class="link" href="#trips">See trips</a></small></div>
+      <div class="stat-tile"><span class="stat-tile__label">Distance</span><b>${dist(T.distance_m || 0)}</b><small>${((T.distance_m || 0) / 40075000).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}× around Earth</small></div>
+      <div class="stat-tile"><span class="stat-tile__label">Days tracked</span><b>${num(T.days)}</b><small>${durShort(T.moving_s || 0)} moving</small></div>
+      <div class="stat-tile"><span class="stat-tile__label">Places</span><b>${num(T.places)}</b><small>${num(T.visits)} visits</small></div>
+      <div class="stat-tile"><span class="stat-tile__label">Countries</span><b>${num(T.countries)}</b><small>${num(T.cities)} cities</small></div>
+      <div class="stat-tile"><span class="stat-tile__label">Trips</span><b>${num(T.trips)}</b><small><a class="link" href="#trips">See trips</a></small></div>
     </div>
     ${isAll ? `<div class="card">
       <div class="card-head"><h2>Distance by year</h2><span class="muted text-sm">${dist(T.distance_m || 0)} in total · pick a year to look closer</span></div>
-      <div class="vbars vbars--years" role="img" aria-label="Distance by year">${st.by_year.map((y) => `<a class="vbars__col" href="#stats/${y.year}" data-tip="${y.year}: ${dist(y.distance_m)} · ${y.days} days · ${y.visits} visits">
+      <div class="vbars vbars--years" role="img" aria-label="Distance by year">${st.by_year.map((y) => `<a class="vbars__col" href="#stats/${y.year}" data-tip="${y.year}: ${dist(y.distance_m)} · ${num(y.days)} days · ${num(y.visits)} visits">
         <span class="vbars__value">${y.distance_m ? dist(y.distance_m).replace(/ (km|mi)$/, "") : ""}</span>
         <span class="vbars__bar" style="height:${(y.distance_m / maxY) * 100}%"></span><span class="vbars__label">${y.year}</span></a>`).join("")}</div>
       <details class="table-toggle"><summary>Show as table</summary><table class="table"><thead><tr><th>Year</th><th class="n">Distance</th><th class="n">Days</th><th class="n">Visits</th></tr></thead><tbody>
-        ${st.by_year.map((y) => `<tr><td><a class="link" href="#stats/${y.year}">${y.year}</a></td><td class="n">${dist(y.distance_m)}</td><td class="n">${y.days}</td><td class="n">${y.visits}</td></tr>`).join("")}</tbody></table></details>
+        ${st.by_year.map((y) => `<tr><td><a class="link" href="#stats/${y.year}">${y.year}</a></td><td class="n">${dist(y.distance_m)}</td><td class="n">${num(y.days)}</td><td class="n">${num(y.visits)}</td></tr>`).join("")}</tbody></table></details>
     </div>
     <div class="card">
       <div class="card-head"><h2>Active days</h2><span class="year-legend">less <i class="heat-0"></i><i class="heat-1"></i><i class="heat-2"></i><i class="heat-3"></i><i class="heat-4"></i><i class="heat-5"></i> more</span></div>
       ${st.by_year.slice().reverse().map((y) => `<h3 class="section-title"><a class="link" href="#stats/${y.year}">${y.year}</a></h3>${yearCalendar(st.days, y.year)}`).join("") || `<p class="muted text-sm">No days yet.</p>`}
     </div>` : `<div class="card">
       <div class="card-head"><h2>Distance by month</h2><span class="muted text-sm">${dist(T.distance_m || 0)} in ${statsRange}</span></div>
-      <div class="vbars" role="img" aria-label="Distance by month">${st.months.map((m, i) => `<div class="vbars__col" tabindex="0" data-tip="${months[i]}: ${dist(m.distance_m)} · ${m.days} days · ${m.visits} visits">
+      <div class="vbars" role="img" aria-label="Distance by month">${st.months.map((m, i) => `<div class="vbars__col" tabindex="0" data-tip="${months[i]}: ${dist(m.distance_m)} · ${num(m.days)} days · ${num(m.visits)} visits">
         <span class="vbars__value">${m.distance_m ? dist(m.distance_m).replace(/ (km|mi)$/, "") : ""}</span>
         <span class="vbars__bar" style="height:${(m.distance_m / maxM) * 100}%"></span><span class="vbars__label">${months[i]}</span></div>`).join("")}</div>
       <details class="table-toggle"><summary>Show as table</summary><table class="table"><thead><tr><th>Month</th><th class="n">Distance</th><th class="n">Days</th><th class="n">Visits</th></tr></thead><tbody>
-        ${st.months.map((m, i) => `<tr><td>${months[i]}</td><td class="n">${dist(m.distance_m)}</td><td class="n">${m.days}</td><td class="n">${m.visits}</td></tr>`).join("")}</tbody></table></details>
+        ${st.months.map((m, i) => `<tr><td>${months[i]}</td><td class="n">${dist(m.distance_m)}</td><td class="n">${num(m.days)}</td><td class="n">${num(m.visits)}</td></tr>`).join("")}</tbody></table></details>
     </div>
     <div class="card">
       <div class="card-head"><h2>Active days</h2><span class="year-legend">less <i class="heat-0"></i><i class="heat-1"></i><i class="heat-2"></i><i class="heat-3"></i><i class="heat-4"></i><i class="heat-5"></i> more</span></div>
       ${yearCalendar(st.days, Number(statsRange))}
     </div>`}
     <div class="grid-2">
-      <div class="card"><div class="card-head"><h2>How you moved</h2></div>${modeBars(Object.fromEntries(st.modes.map((m) => [m.mode, m.distance_m])), modeTotal)}
-        ${st.modes.length ? `<table class="table table-compact"><thead><tr><th>Mode</th><th class="n">Distance</th><th class="n">Time</th><th class="n">Trips</th></tr></thead><tbody>${st.modes.map((m) => `<tr><td>${esc(mode(m.mode).label)}</td><td class="n">${dist(m.distance_m)}</td><td class="n">${durShort(m.duration_s)}</td><td class="n">${m.trips}</td></tr>`).join("")}</tbody></table>` : ""}</div>
+      ${haveDetails ? `<div class="card"><div class="card-head"><h2>How you moved</h2></div>${modeBars(Object.fromEntries(st.modes.map((m) => [m.mode, m.distance_m])), modeTotal)}
+        ${st.modes.length ? `<table class="table table-compact"><thead><tr><th>Mode</th><th class="n">Distance</th><th class="n">Time</th><th class="n">Trips</th></tr></thead><tbody>${st.modes.map((m) => `<tr><td>${esc(mode(m.mode).label)}</td><td class="n">${dist(m.distance_m)}</td><td class="n">${durShort(m.duration_s)}</td><td class="n">${num(m.trips)}</td></tr>`).join("")}</tbody></table>` : ""}</div>` : `<div class="card"><div class="card-head"><h2>How you moved</h2></div>${waiting()}</div>`}
       <div class="card"><div class="card-head"><h2>Where the time went</h2></div>
         <div class="stack-bar" role="img" aria-label="Time shares">${SHARES.map(([k, l, c]) => st.time_shares[k] ? `<span style="flex:${st.time_shares[k]};background:${c}" title="${l}: ${durShort(st.time_shares[k])} (${Math.round((st.time_shares[k] / shareTotal) * 100)}%)"></span>` : "").join("")}</div>
         <ul class="legend-list">${SHARES.map(([k, l, c]) => `<li><i style="background:${c}"></i>${l}<span class="muted">${Math.round(((st.time_shares[k] || 0) / shareTotal) * 100)}% · ${durShort(st.time_shares[k] || 0)}</span></li>`).join("")}</ul>
-        ${st.records.length ? `<h3 class="section-title">Records</h3><ul class="records">${st.records.map((r) => `<li>${icon("trophy", "w-4")}<span>${esc(r.label)}</span><b>${r.unit === "m" ? dist(r.value) : r.value + " " + esc(r.unit)}</b><a class="link text-sm" href="#map/day/${r.date}">${fmt.short.format(new Date(r.date + "T12:00:00Z"))}</a></li>`).join("")}</ul>` : ""}
+        ${st.records.length ? `<h3 class="section-title">Records</h3><ul class="records">${st.records.map((r) => `<li>${icon("trophy", "w-4")}<span>${esc(r.label)}</span><b>${r.unit === "m" ? dist(r.value) : (typeof r.value === "number" ? r.value.toLocaleString() : esc(r.value)) + " " + esc(r.unit)}</b><a class="link text-sm" href="#map/day/${r.date}">${fmt.short.format(new Date(r.date + "T12:00:00Z"))}</a></li>`).join("")}</ul>` : ""}
       </div>
     </div>
-    ${st.groups?.length ? `<div class="card"><div class="card-head"><h2>Places by group</h2><span class="muted text-sm">Places in a group count together; each keeps its own visits</span></div>
-      <div class="group-grid">${st.groups.map((g) => `<div class="group-card"><div class="group-card__head"><a class="link" href="${placeHref("g", g.name, statsRange)}" title="Everything about ${esc(g.name)}"><b>${esc(g.name)}</b></a><span class="muted">${g.visits} ${g.visits === 1 ? "visit" : "visits"} · ${durShort(g.duration_s)}</span></div>
-        <ul class="group-card__list">${g.places.slice(0, 8).map((p) => `<li><a class="truncate link" href="${placeHref("p", p.name, statsRange)}">${esc(p.name)}</a><span class="group-card__bar"><i style="width:${Math.max(3, Math.round((p.duration_s / Math.max(1, g.duration_s)) * 100))}%"></i></span><span class="muted">${p.visits}× · ${durShort(p.duration_s)}</span></li>`).join("")}</ul></div>`).join("")}</div>
+    ${haveDetails && st.groups?.length ? `<div class="card"><div class="card-head"><h2>Places by group</h2><span class="muted text-sm">Places in a group count together; each keeps its own visits</span></div>
+      <div class="group-grid">${st.groups.map((g) => `<div class="group-card"><div class="group-card__head"><a class="link" href="${placeHref("g", g.name, statsRange)}" title="Everything about ${esc(g.name)}"><b>${esc(g.name)}</b></a><span class="muted">${num(g.visits)} ${g.visits === 1 ? "visit" : "visits"} · ${durShort(g.duration_s)}</span></div>
+        <ul class="group-card__list">${g.places.slice(0, 8).map((p) => `<li><a class="truncate link" href="${placeHref("p", p.name, statsRange)}">${esc(p.name)}</a><span class="group-card__bar"><i style="width:${Math.max(3, Math.round((p.duration_s / Math.max(1, g.duration_s)) * 100))}%"></i></span><span class="muted">${num(p.visits)}× · ${durShort(p.duration_s)}</span></li>`).join("")}</ul></div>`).join("")}</div>
       <p class="hint">Put places in a group from the pencil on a visit, here in Top places, or under My data → Places; group Home Assistant zones in Settings → Home Assistant.</p></div>` : ""}
-    <div class="grid-2">
+    ${haveDetails ? `<div class="grid-2">
       <div class="card"><div class="card-head"><h2>Top places</h2></div>
         <table class="table"><thead><tr><th>Place</th><th class="n">Visits</th><th class="n">Time</th><th></th></tr></thead><tbody>
-        ${st.places.map((p, i) => `<tr><td>${icon(p.kind === "address" ? "map-pin" : "map-pin-check", "w-4 muted")} <a class="link" href="${placeHref("p", p.name, statsRange)}">${esc(p.name)}</a>${p.group ? ` <a class="group-chip" href="${placeHref("g", p.group, statsRange)}">${esc(p.group)}</a>` : ""}</td><td class="n">${p.visits}</td><td class="n">${durShort(p.duration_s)}</td><td class="n"><button class="btn btn-ghost btn-xs" data-editplace="${i}" title="${p.kind === "address" ? "Name this place, or say it is the same as another" : "Edit this place"}" aria-label="Edit ${esc(p.name)}">${icon("pencil", "w-3")}</button></td></tr>`).join("") || `<tr><td colspan="4" class="empty-row">No places yet.</td></tr>`}</tbody></table></div>
+        ${st.places.map((p, i) => `<tr><td>${icon(p.kind === "address" ? "map-pin" : "map-pin-check", "w-4 muted")} <a class="link" href="${placeHref("p", p.name, statsRange)}">${esc(p.name)}</a>${p.group ? ` <a class="group-chip" href="${placeHref("g", p.group, statsRange)}">${esc(p.group)}</a>` : ""}</td><td class="n">${num(p.visits)}</td><td class="n">${durShort(p.duration_s)}</td><td class="n"><button class="btn btn-ghost btn-xs" data-editplace="${i}" title="${p.kind === "address" ? "Name this place, or say it is the same as another" : "Edit this place"}" aria-label="Edit ${esc(p.name)}">${icon("pencil", "w-3")}</button></td></tr>`).join("") || `<tr><td colspan="4" class="empty-row">No places yet.</td></tr>`}</tbody></table></div>
       <div class="card"><div class="card-head"><h2>Countries & cities</h2></div>
-        ${st.countries.length ? `<ul class="count-list">${st.countries.map((c) => `<li>${icon("earth", "w-4")}<a class="link" href="${placeHref("c", c.name, statsRange)}"><b>${esc(c.name)}</b></a><span class="muted">${c.days} ${c.days === 1 ? "day" : "days"}</span></li>`).join("")}</ul>` : `<p class="muted text-sm">Countries appear once addresses are looked up.</p>`}
-        ${st.cities.length ? `<div class="chip-list">${st.cities.slice(0, 40).map((c) => `<a class="chip" href="${placeHref("t", c.name, statsRange)}" title="${esc(c.country || "")}">${esc(c.name)} <small class="muted">${c.days}d</small></a>`).join("")}</div>` : ""}
+        ${st.countries.length ? `<ul class="count-list">${st.countries.map((c) => `<li>${icon("earth", "w-4")}<a class="link" href="${placeHref("c", c.name, statsRange)}"><b>${esc(c.name)}</b></a><span class="muted">${num(c.days)} ${c.days === 1 ? "day" : "days"}</span></li>`).join("")}</ul>` : `<p class="muted text-sm">Countries appear once addresses are looked up.</p>`}
+        ${st.cities.length ? `<div class="chip-list">${st.cities.slice(0, 40).map((c) => `<a class="chip" href="${placeHref("t", c.name, statsRange)}" title="${esc(c.country || "")}">${esc(c.name)} <small class="muted">${num(c.days)}d</small></a>`).join("")}</div>` : ""}
       </div>
-    </div>
+    </div>` : `<div class="card">${waiting()}</div>`}
   </div>`
-  root.onclick = async (e) => {
-    const b = e.target.closest("[data-editplace]")
-    if (!b) return
-    const p = st.places[Number(b.dataset.editplace)]
-    let zone = null
-    if (p.kind === "place") {
-      // The saved place of that name nearest to where the visits were.
-      const cands = (await api("api/zones")).filter((z) => z.id.startsWith("place:") && z.name === p.name)
-      cands.sort((a, c) => haversine([0, a.lat, a.lon], [0, p.lat, p.lon]) - haversine([0, c.lat, c.lon], [0, p.lat, p.lon]))
-      zone = cands[0]?.id || null
-    }
-    const label = p.kind === "address" ? p.name : ""
-    if (await openPlaceEditor({ lat: p.lat, lon: p.lon, label, zone, name: p.kind === "zone" ? p.name : "" })) {
-      document.dispatchEvent(new CustomEvent("zones:changed"))
-      renderStats(statsRange)
-    }
-  }
   // Shared hover tooltip for chart marks.
   root.querySelectorAll("[data-tip]").forEach((el) => {
     el.onmouseenter = el.onfocus = () => showTip(el)
     el.onmouseleave = el.onblur = hideTip
   })
+  }
+  draw(st, false)
+  const full = (s, d) => ({ ...s, modes: d.modes, places: d.places, groups: d.groups, countries: d.countries, cities: d.cities, geocoding_pending: d.geocoding_pending })
+  const summary = st
+  const loadDetails = async () => {
+    try {
+      const d = await api(`${base}&view=details`)
+      if (!live()) return false
+      detailsErr = null
+      st = full(summary, d)
+      draw(st, true)
+      return true
+    } catch (err) {
+      if (!live()) return false
+      detailsErr = err
+      draw(st, false)
+      return false
+    }
+  }
+  let editing = false
+  root.onclick = async (e) => {
+    if (e.target.closest("[data-retry-stats]")) {
+      detailsErr = null
+      draw(st, false)
+      if (await loadDetails()) refreshStale()
+      return
+    }
+    const b = e.target.closest("[data-editplace]")
+    if (!b || editing) return
+    const p = st.places?.[Number(b.dataset.editplace)]
+    if (!p) return
+    editing = true
+    try {
+      let zone = null
+      if (p.kind === "place") {
+        // The saved place of that name nearest to where the visits were.
+        const zones = await attempt(() => api("api/zones"), "Couldn't load your places")
+        if (!zones) return
+        const cands = zones.filter((z) => z.id.startsWith("place:") && z.name === p.name)
+        cands.sort((a, c) => haversine([0, a.lat, a.lon], [0, p.lat, p.lon]) - haversine([0, c.lat, c.lon], [0, p.lat, p.lon]))
+        zone = cands[0]?.id || null
+      }
+      const label = p.kind === "address" ? p.name : ""
+      if (await openPlaceEditor({ lat: p.lat, lon: p.lon, label, zone, name: p.kind === "zone" ? p.name : "" })) {
+        document.dispatchEvent(new CustomEvent("zones:changed"))
+        if (live()) renderStats(arg)
+      }
+    } finally { editing = false }
+  }
+  // What we drew may be the last answer; a fresh one is being worked out. Ask again shortly and redraw only if it moved.
+  const refreshStale = async () => {
+    for (let n = 0; st.stale && n < 4; n++) {
+      await new Promise((r) => setTimeout(r, 2000))
+      if (!live()) return
+      let next
+      try {
+        const [s2, d2] = await Promise.all([api(`${base}&view=summary`), api(`${base}&view=details`)])
+        next = full(s2, d2)
+      } catch { return } // what is on screen stays; the next visit asks again
+      if (!live()) return
+      if (JSON.stringify({ ...next, stale: 0 }) !== JSON.stringify({ ...st, stale: 0 })) draw(next, true)
+      st = next
+    }
+  }
+  if (await loadDetails()) refreshStale()
 }
 
 function yearCalendar(days, year) {
   const first = new Date(Date.UTC(year, 0, 1))
-  const offset = (first.getUTCDay() + 6) % 7
+  // Each column is a week, starting on the day chosen in Settings → General.
+  const offset = S.prefs?.week === "sunday" ? first.getUTCDay() : (first.getUTCDay() + 6) % 7
   const vals = Object.values(days).filter((v) => v > 0)
   const max = Math.max(1, ...vals)
   const cells = []
@@ -538,6 +670,9 @@ function yearCalendar(days, year) {
 }
 
 let tipEl
+// A tip whose mark is replaced or left behind (a year bar clicked, a calendar cell tapped) never gets its
+// mouseleave or blur, so it also goes on every navigation.
+window.addEventListener("hashchange", () => hideTip())
 function showTip(el) {
   tipEl ??= Object.assign(document.createElement("div"), { className: "chart-tip" })
   tipEl.textContent = el.dataset.tip
@@ -546,5 +681,5 @@ function showTip(el) {
   tipEl.style.left = `${r.left + r.width / 2}px`
   tipEl.style.top = `${r.top - 8}px`
 }
-const hideTip = () => tipEl?.remove()
+function hideTip() { tipEl?.remove() }
 void MODES

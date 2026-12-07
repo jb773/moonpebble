@@ -43,6 +43,7 @@ func impossible(a, b Point) bool {
 // glitchFilter sees fixes in time order, and passes on the ones that are believable, a few fixes late.
 type glitchFilter struct {
 	last   *Point  // the last fix let through
+	since  int64   // when the phone was first at last's position (last may be the same fix written again)
 	buf    []Point // waiting, so the next few can be looked at too
 	emit   func(Point)
 	onDrop func(p Point, near Point) // optional: what was held back, and the good fix before it
@@ -62,11 +63,13 @@ func (g *glitchFilter) settle(final bool) {
 			g.pass(cur)
 			continue
 		}
-		if impossible(*g.last, cur) {
+		ref := *g.last
+		ref.TS = g.since
+		if impossible(ref, cur) {
 			// Cannot be reached from the last good fix. If one of the next few can, what came between is stray.
 			skip := 0
 			for k := 1; k < len(g.buf) && k < glitchWindow; k++ {
-				if !impossible(*g.last, g.buf[k]) {
+				if !impossible(ref, g.buf[k]) {
 					skip = k
 					break
 				}
@@ -83,7 +86,11 @@ func (g *glitchFilter) settle(final bool) {
 		}
 		// Reachable from the last good fix, but the next fix is not reachable from this one while it is from the
 		// last good one: this was the odd one out (a stray reached over a long silence looks possible at first).
-		if len(g.buf) >= 2 && impossible(cur, g.buf[1]) && !impossible(*g.last, g.buf[1]) {
+		// Only a fix that went somewhere can be that: one still where the last good fix was (the same position
+		// written again, a little jitter) is as good as it, and the next fix is the one to doubt; it is judged
+		// against this one in its turn, so the stray found is the real one and its distance means something.
+		if len(g.buf) >= 2 && impossible(cur, g.buf[1]) && !impossible(ref, g.buf[1]) &&
+			haversine(g.last.Lat, g.last.Lon, cur.Lat, cur.Lon) >= glitchMinDist {
 			g.drop(cur)
 			g.buf = g.buf[1:]
 			continue
@@ -94,6 +101,12 @@ func (g *glitchFilter) settle(final bool) {
 
 func (g *glitchFilter) pass(p Point) {
 	g.buf = g.buf[1:]
+	// The same position written again (some imports repeat the last fix they had every 30 seconds) says
+	// nothing new about when the phone was there: what comes next is judged from the first time it was (ref),
+	// or a drive that resumes after a stale copy looks faster than a plane.
+	if g.last == nil || !sameSpot(*g.last, p) {
+		g.since = p.TS
+	}
 	q := p
 	g.last = &q
 	g.emit(p)

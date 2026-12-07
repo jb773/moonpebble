@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"sync/atomic"
 	"time"
@@ -27,6 +29,12 @@ type Processing struct {
 	CityMinMinutes    int      `json:"min_minutes_spent_in_city"`
 	DisabledModes     []string `json:"disabled_transportation_modes"`
 	Timezone          string   `json:"timezone"` // empty = Home Assistant's
+
+	// Speed and activity. Speeds are stored in m/s.
+	SpeedSource      string `json:"speed_source"`       // auto | reported | derived
+	SpeedUnit        string `json:"speed_unit"`         // unit of speeds already stored: auto | m/s | km/h | mph | knots
+	HASpeedUnit      string `json:"ha_speed_unit"`      // unit Home Assistant reports speed in
+	UseActivityHints bool   `json:"use_activity_hints"` // use the phone's activity (walking, in vehicle) as a clue
 }
 
 const processingKey = "processing"
@@ -47,6 +55,10 @@ func (c *Config) processingDefaults() Processing {
 		AccuracyThreshold: b.MaxAccuracyM,
 		CityMinMinutes:    60,
 		DisabledModes:     []string{},
+		SpeedSource:       speedAuto,
+		SpeedUnit:         "auto",
+		HASpeedUnit:       "m/s",
+		UseActivityHints:  true,
 	}
 }
 
@@ -64,6 +76,9 @@ func (p Processing) validate() error {
 		return fmt.Errorf("accuracy threshold must be between 50 and 1000 m")
 	case p.CityMinMinutes < 0 || p.CityMinMinutes > 1440:
 		return fmt.Errorf("minimum minutes in a city must be between 0 and 1440")
+	}
+	if err := validSpeedSettings(p); err != nil {
+		return err
 	}
 	if p.Timezone != "" {
 		if _, err := time.LoadLocation(p.Timezone); err != nil {
@@ -128,12 +143,42 @@ func (s *Server) applyProcessing(p Processing) {
 	}
 	s.cfg.CityMinSec = int64(p.CityMinMinutes) * 60
 	setDisabledModes(p.DisabledModes)
+	setSpeedCfg(p)
 	s.applyTimezone(p.Timezone)
 }
 
 // applyTimezone: an explicit zone wins over the TZ variable and Home Assistant's.
 func (s *Server) applyTimezone(name string) {
 	if name == "" {
+		// "Home Assistant's" (or the TZ variable's): undo an explicit zone chosen before, now, not at the
+		// next restart.
+		env := os.Getenv("TZ")
+		if s.cfg.TZ == env {
+			return
+		}
+		loc := time.Local
+		if env != "" {
+			if l, err := time.LoadLocation(env); err == nil {
+				loc = l
+			}
+		}
+		s.cfg.TZ, s.cfg.Loc = env, loc
+		if s.ha != nil {
+			s.ha.mu.Lock()
+			s.ha.loc = nil
+			if env != "" {
+				s.ha.loc = loc
+			}
+			s.ha.mu.Unlock()
+			if env == "" {
+				go func() { // fetch Home Assistant's zone again
+					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					defer cancel()
+					s.ha.refresh(ctx)
+					invalidateHistory()
+				}()
+			}
+		}
 		return
 	}
 	loc, err := time.LoadLocation(name)
@@ -156,6 +201,8 @@ type processingReply struct {
 	Defaults Processing `json:"defaults"`
 	Modes    []string   `json:"modes"`
 	Timezone string     `json:"effective_timezone"`
+	Units    []string   `json:"speed_units"`
+	Speeds   SpeedCheck `json:"speed_check"`
 }
 
 func (s *Server) reply() processingReply {
@@ -163,7 +210,8 @@ func (s *Server) reply() processingReply {
 	if l := s.ha.Location(); l != nil {
 		loc = l
 	}
-	return processingReply{Values: s.processing(), Defaults: s.cfg.processingDefaults(), Modes: allModes, Timezone: loc.String()}
+	return processingReply{Values: s.processing(), Defaults: s.cfg.processingDefaults(), Modes: allModes, Timezone: loc.String(),
+		Units: speedUnitNames, Speeds: s.checkSpeeds(time.Now().Unix(), 7)}
 }
 
 func (s *Server) handleGetProcessing(w http.ResponseWriter, r *http.Request) {
@@ -181,8 +229,7 @@ func (s *Server) handlePutProcessing(w http.ResponseWriter, r *http.Request) {
 		Reset bool `json:"reset"`
 	}
 	in.Processing = s.processing()
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		httpErr(w, 400, err)
+	if !decodeJSON(w, r, &in, 0) {
 		return
 	}
 	p := in.Processing
@@ -202,6 +249,7 @@ func (s *Server) handlePutProcessing(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.applyProcessing(p)
+	s.cfg.DistanceUnit = s.resolveUnit(s.app().DistanceUnit) // "Automatic" follows the time zone
 	s.changed()
 	writeJSON(w, s.reply())
 }

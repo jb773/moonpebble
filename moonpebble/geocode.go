@@ -30,8 +30,10 @@ type Address struct {
 	Country     string `json:"country,omitempty"`
 	CountryCode string `json:"cc,omitempty"` // lower case ISO 3166 code
 	Postcode    string `json:"postcode,omitempty"`
-	Kind        string `json:"kind,omitempty"` // osm key/value, e.g. amenity/cafe
-	Label       string `json:"label"`          // what the timeline shows
+	County      string `json:"county,omitempty"` // only when there is no city, town or village (addrnorm.go)
+	V           int    `json:"v,omitempty"`      // addrVersion for addresses looked up since the county got its own field
+	Kind        string `json:"kind,omitempty"`   // osm key/value, e.g. amenity/cafe
+	Label       string `json:"label"`            // what the timeline shows
 	Secondary   string `json:"secondary,omitempty"`
 }
 
@@ -49,6 +51,7 @@ type Geocoder struct {
 	mu       sync.Mutex
 	inflight map[string]bool
 	pauseTil time.Time
+	lastCall time.Time // the latest request slot handed out, background or interactive (one per geoTickEvery)
 
 	// What the Settings page and the timeline say about how lookups are going.
 	done, failed int64
@@ -208,6 +211,11 @@ func (g *Geocoder) Cached(lat, lon float64) (addr *Address, pending bool) {
 	if err == nil {
 		var a Address
 		if json.Unmarshal([]byte(data), &a) == nil && a.Label != "" {
+			if a.V < addrVersion && a.City != "" && a.code() == "us" {
+				// Looked up before counties were kept apart from cities: a US "city" may be a county
+				// ("Mecklenburg"). Ask again in the background; until then the old answer stands.
+				g.refresh(key, lat, lon)
+			}
 			if f := a.finish(); f != nil {
 				return f, false
 			}
@@ -228,6 +236,21 @@ func (g *Geocoder) Cached(lat, lon float64) (addr *Address, pending bool) {
 		}
 	}
 	return nil, true
+}
+
+// refresh queues a lookup for a spot whose cached address is out of date, if there is room and it is not
+// already waiting. It never makes a caller wait or report the spot as pending.
+func (g *Geocoder) refresh(key string, lat, lon float64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.inflight[key] || len(g.queue) > cap(g.queue)/2 {
+		return
+	}
+	select {
+	case g.queue <- [2]float64{lat, lon}:
+		g.inflight[key] = true
+	default:
+	}
 }
 
 func (g *Geocoder) Run(ctx context.Context) {
@@ -261,6 +284,9 @@ func (g *Geocoder) Run(ctx context.Context) {
 			}
 		}
 		<-tick.C
+		if g.turn(ctx, false) != nil {
+			return
+		}
 		addr, err := g.reverse(ctx, job[0], job[1])
 		if err != nil {
 			var he *geoHTTPError
@@ -288,7 +314,9 @@ func (g *Geocoder) Run(ctx context.Context) {
 			if addr == nil {
 				b = []byte(`{}`)
 			}
-			g.st.db.Exec(`INSERT INTO geocache (key, data, fetched) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET data = excluded.data, fetched = excluded.fetched`,
+			// An empty answer never replaces an address already known (a refresh that found nothing).
+			g.st.db.Exec(`INSERT INTO geocache (key, data, fetched) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET
+				data = CASE WHEN excluded.data = '{}' THEN geocache.data ELSE excluded.data END, fetched = excluded.fetched`,
 				key, string(b), time.Now().Unix())
 		}
 		g.mu.Lock()
@@ -345,7 +373,8 @@ func str(m map[string]any, k string) string { v, _ := m[k].(string); return v }
 func fromPhoton(p map[string]any) *Address {
 	a := &Address{
 		Name: str(p, "name"), Street: str(p, "street"), Housenumber: str(p, "housenumber"),
-		City:  firstNonEmpty(str(p, "city"), str(p, "town"), str(p, "village"), str(p, "district"), str(p, "county")),
+		City:   firstNonEmpty(str(p, "city"), str(p, "town"), str(p, "village"), str(p, "district")),
+		County: str(p, "county"), V: addrVersion,
 		State: str(p, "state"), Country: str(p, "country"), CountryCode: strings.ToLower(str(p, "countrycode")), Postcode: str(p, "postcode"),
 		Kind: strings.Trim(str(p, "osm_key")+"/"+str(p, "osm_value"), "/"),
 	}
@@ -362,6 +391,7 @@ func fromNominatim(r nominatimResult) *Address {
 		Street: firstNonEmpty(ad["road"], ad["pedestrian"], ad["footway"], ad["path"]), Housenumber: ad["house_number"],
 		City:  firstNonEmpty(ad["city"], ad["town"], ad["village"], ad["hamlet"], ad["municipality"], ad["suburb"]),
 		State: ad["state"], Country: ad["country"], CountryCode: strings.ToLower(ad["country_code"]), Postcode: ad["postcode"],
+		County: ad["county"], V: addrVersion,
 		Kind: strings.Trim(r.Category+"/"+r.Type, "/"),
 	}
 	if a.Name == a.Street {
@@ -382,17 +412,22 @@ func firstNonEmpty(v ...string) string {
 // finish builds Dawarich-style display parts: a primary line (venue, or
 // street and number) and the rest of the address under it.
 func (a *Address) finish() *Address {
+	a.tidy()
+	if a.County != "" && a.City != "" {
+		a.County = "" // only kept when it is all there is
+	}
 	streetLine := a.streetLine()
+	town := firstNonEmpty(a.City, a.countyLabel())
 	switch {
 	case a.Name != "" && a.Name != a.Street:
 		a.Label = a.Name
-		a.Secondary = joinNonEmpty(", ", streetLine, a.City)
+		a.Secondary = joinNonEmpty(", ", streetLine, town)
 	case streetLine != "":
 		a.Label = streetLine
 		a.Secondary = a.regionLine()
 	default:
-		a.Label = firstNonEmpty(a.Name, a.City, a.State, a.Country)
-		if a.Label == a.City {
+		a.Label = firstNonEmpty(a.Name, town, a.State, a.Country)
+		if a.Label == town {
 			a.Secondary = joinNonEmpty(", ", a.State, a.Country)
 		}
 	}
@@ -438,10 +473,11 @@ func (a *Address) streetLine() string {
 // regionLine is the city and what is needed to place it: the state in the US
 // (where the country is no news), the country elsewhere.
 func (a *Address) regionLine() string {
+	town := firstNonEmpty(a.City, a.countyLabel())
 	if a.code() == "us" {
-		return joinNonEmpty(", ", a.City, a.State)
+		return joinNonEmpty(", ", town, a.State)
 	}
-	return joinNonEmpty(", ", a.City, a.Country)
+	return joinNonEmpty(", ", town, a.Country)
 }
 
 // Full is the whole postal address on one line, the way the country writes
@@ -504,6 +540,50 @@ type GeoResult struct {
 	Kind      string  `json:"kind"`
 }
 
+// turn waits for the next request slot: the background lookups and the interactive ones (Nearby, Search)
+// share one pace, so together they stay within a public instance's 1 request/second. An interactive call
+// (failFast) does not wait out a pause the service asked for: it says so instead.
+func (g *Geocoder) turn(ctx context.Context, failFast bool) error {
+	g.mu.Lock()
+	if w := time.Until(g.pauseTil); failFast && w > 0 {
+		g.mu.Unlock()
+		return fmt.Errorf("the address service asked us to slow down; try again in %s", w.Round(time.Second))
+	}
+	now := time.Now()
+	next := g.lastCall.Add(geoTickEvery)
+	if next.Before(now) {
+		next = now
+	}
+	g.lastCall = next
+	g.mu.Unlock()
+	if d := time.Until(next); d > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(d):
+		}
+	}
+	return nil
+}
+
+// limitedGet is get for interactive lookups: paced with the background ones, and a refusal (429, or the
+// service failing) pauses everything as the background worker's failures do.
+func (g *Geocoder) limitedGet(ctx context.Context, path string, q url.Values, out any) error {
+	if err := g.turn(ctx, true); err != nil {
+		return err
+	}
+	err := g.get(ctx, path, q, out)
+	var he *geoHTTPError
+	if errors.As(err, &he) && (he.code == 429 || he.code >= 500) {
+		g.mu.Lock()
+		if until := time.Now().Add(backoff(max(1, g.fails), he.retryAfter)); until.After(g.pauseTil) {
+			g.pauseTil = until
+		}
+		g.mu.Unlock()
+	}
+	return err
+}
+
 // Nearby lists named things around a spot, for "which place is this?".
 func (g *Geocoder) Nearby(ctx context.Context, lat, lon float64) ([]GeoResult, error) {
 	out := []GeoResult{}
@@ -519,7 +599,7 @@ func (g *Geocoder) Nearby(ctx context.Context, lat, lon float64) ([]GeoResult, e
 		for _, zoom := range []string{"18", "17", "16"} {
 			var r nominatimResult
 			q := url.Values{"lat": {ftoa(lat)}, "lon": {ftoa(lon)}, "format": {"jsonv2"}, "zoom": {zoom}, "addressdetails": {"1"}}
-			if g.get(ctx, "/reverse", q, &r) == nil {
+			if g.limitedGet(ctx, "/reverse", q, &r) == nil {
 				la, _ := strconv.ParseFloat(r.Lat, 64)
 				lo, _ := strconv.ParseFloat(r.Lon, 64)
 				add(fromNominatim(r), la, lo)
@@ -529,7 +609,7 @@ func (g *Geocoder) Nearby(ctx context.Context, lat, lon float64) ([]GeoResult, e
 	}
 	var fc photonFC
 	q := url.Values{"lat": {ftoa(lat)}, "lon": {ftoa(lon)}, "limit": {"12"}, "radius": {"0.15"}}
-	if err := g.get(ctx, "/reverse", q, &fc); err != nil {
+	if err := g.limitedGet(ctx, "/reverse", q, &fc); err != nil {
 		return out, err
 	}
 	for _, f := range fc.Features {
@@ -547,7 +627,7 @@ func (g *Geocoder) Search(ctx context.Context, text string, nearLat, nearLon flo
 	if g.conf().provider == "nominatim" {
 		var rs []nominatimResult
 		q := url.Values{"q": {text}, "format": {"jsonv2"}, "limit": {"8"}, "addressdetails": {"1"}}
-		if err := g.get(ctx, "/search", q, &rs); err != nil {
+		if err := g.limitedGet(ctx, "/search", q, &rs); err != nil {
 			return out, err
 		}
 		for _, r := range rs {
@@ -565,7 +645,7 @@ func (g *Geocoder) Search(ctx context.Context, text string, nearLat, nearLon flo
 		q.Set("lon", ftoa(nearLon))
 	}
 	var fc photonFC
-	if err := g.get(ctx, "/api", q, &fc); err != nil {
+	if err := g.limitedGet(ctx, "/api", q, &fc); err != nil {
 		return out, err
 	}
 	for _, f := range fc.Features {

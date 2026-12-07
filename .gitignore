@@ -11,3 +11,10 @@ Thumbs.db
 # Dark screenshots are held back until they are ready to publish
 docs/screenshots/*.webp
 !docs/screenshots/*-light.webp
+/.claude/
+/QA-FINDINGS-2026-12-06.md
+/RELEASE-NOTES-0.5.0.md
+/qa/
+
+# Local tooling (not part of releases)
+/tools/

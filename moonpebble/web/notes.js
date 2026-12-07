@@ -5,8 +5,9 @@ export function noteDialog({ title, sub = "", body = "", placeholder = "A few wo
   return new Promise((resolve) => {
     const dlg = document.createElement("dialog")
     dlg.className = "modal note-dialog"
+    dlg.setAttribute("aria-labelledby", "note-dialog-title")
     dlg.innerHTML = `<form class="modal-box" method="dialog">
-      <h3 class="modal-title">${icon("sticky-note", "w-5")} ${esc(title)}</h3>
+      <h3 class="modal-title" id="note-dialog-title">${icon("sticky-note", "w-5")} ${esc(title)}</h3>
       ${sub ? `<p class="hint">${esc(sub)}</p>` : ""}
       <textarea class="textarea note-dialog__text" rows="5" maxlength="5000" placeholder="${esc(placeholder)}" aria-label="Note">${esc(body)}</textarea>
       <div class="modal-action">

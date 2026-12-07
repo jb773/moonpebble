@@ -29,7 +29,10 @@ export function initHAStatus() {
   $(".ha-btn__icon", btn).innerHTML = icon("house", "w-4")
   btn.onclick = () => (open ? close() : show())
   document.addEventListener("click", (e) => { if (open && !e.target.closest("#ha-wrap")) close() })
-  document.addEventListener("keydown", (e) => { if (open && e.key === "Escape") { close(); btn.focus() } })
+  // Esc closes the popover and nothing else (not the timeline behind it).
+  document.addEventListener("keydown", (e) => { if (open && e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); close(); btn.focus() } })
+  // It belongs to the page it was opened on.
+  window.addEventListener("hashchange", () => { if (open) close() })
   paintHAIcon()
 }
 
@@ -44,6 +47,8 @@ async function show() {
   const pop = $("#ha-pop")
   pop.hidden = false
   $("#ha-pill").setAttribute("aria-expanded", "true")
+  // Without Home Assistant there is nothing to ask the server: say so straight away.
+  if ((S.cfg?.ha_status || "disabled") === "disabled" && !SHOT) return paint(pop, { status: "disabled" })
   pop.innerHTML = `<div class="ha-pop__body"><div class="skeleton"></div></div>`
   try { paint(pop, await api("api/ha/status")) } catch (e) { pop.innerHTML = `<div class="ha-pop__body text-error">${esc(e.message)}</div>` }
 }

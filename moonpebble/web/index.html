@@ -8,9 +8,14 @@
 <script>
   // Theme before first paint: saved choice, else the OS (and so HA's "auto").
   (function () {
-    var t = localStorage.getItem("bc.theme");
+    var t = null; try { t = localStorage.getItem("bc.theme"); } catch (e) {}
     if (!t) t = matchMedia("(prefers-color-scheme: light)").matches ? "dawarich" : "dawarich-dark";
     document.documentElement.dataset.theme = t;
+    // The timeline's layout before first paint: the phone's sheet, or the computer's seekbar and side card.
+    var phone = matchMedia("(max-width: 768px)").matches, el = document.documentElement;
+    if (phone) el.classList.add("sheet-ui");
+    el.dataset.bar = "always";
+    el.dataset.dl = phone ? "phone" : "classic";
   })();
 </script>
 <link rel="stylesheet" href="vendor/maplibre-gl.css">
@@ -25,6 +30,7 @@
 <link rel="stylesheet" href="components.css">
 <link rel="stylesheet" href="fork.css">
 <link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="pages.css">
 </head>
 <body>
 <div class="app">
@@ -80,6 +86,11 @@
 
       <div class="map-progress-badge" id="progress"><span class="map-progress-badge-dot"></span><span id="progress-text">Loading…</span></div>
       <div class="map-toast-stack" id="toast-stack"></div>
+      <div class="pull-tab" id="pull-tab">
+        <button type="button" class="seek-btn-tl" id="seek-tl" aria-label="Show the timeline" title="Timeline"><span id="seek-tl-icon"></span></button>
+        <button type="button" class="seek-btn-size" id="seek-size" aria-label="Full height" title="Full height"></button>
+      </div>
+      <div class="seek-pill" id="seek-pill" aria-hidden="true"><b></b><span></span></div>
 
       <div class="replay-dock" id="replay-dock">
         <a class="map-empty-state hidden" id="empty-state" href="javascript:void 0"><span id="empty-text">No data in this period</span><span class="map-empty-state-action" id="empty-action"></span></a>
@@ -87,13 +98,17 @@
           <span id="replay-tab-icon"></span><span id="range-stats-text" role="status" aria-live="polite">Loading…</span><span id="replay-tab-chevron"></span>
         </button>
         <div class="replay-panel hidden" id="replay-panel">
+          <div class="dock-grip" id="dock-grip" aria-hidden="true"><i></i></div>
           <button type="button" class="replay-close" id="replay-close" title="Close replay" aria-label="Close replay">&times;</button>
           <div class="replay-controls-row">
             <div class="replay-day-nav">
+              <button type="button" class="replay-day-step" id="replay-day-prev" aria-label="Previous day"></button>
               <div class="replay-day-info">
-                <span class="replay-day-display" id="replay-day-display">No data loaded</span>
+                <span class="replay-day-display" id="replay-day-display">No data loaded</span><span id="replay-day-clock" aria-hidden="true"></span>
                 <span class="replay-day-count" id="replay-day-count"></span>
+                <button type="button" class="replay-overview" id="replay-overview" title="Back to the whole view (Esc)" aria-label="Back to the whole view"></button>
               </div>
+              <button type="button" class="replay-day-step" id="replay-day-next" aria-label="Next day"></button>
             </div>
             <div class="replay-time-block">
               <span class="replay-time-display" id="replay-time-display" aria-live="polite">--:--</span>
@@ -101,27 +116,26 @@
               <span class="replay-local-display tz-local hidden" id="replay-local-display"></span>
               <span class="replay-speed-display" id="replay-speed-display"></span>
               <span class="replay-data-indicator hidden" id="replay-data-indicator" role="status">No data</span>
+              <span class="replay-totals" id="replay-totals"></span>
             </div>
             <div class="replay-action-controls">
               <button type="button" class="replay-step-btn" id="replay-step-prev" title="Previous stop or journey" aria-label="Previous stop or journey"></button>
-              <button type="button" class="replay-play-btn" id="replay-play" title="Play/Pause" aria-label="Play or pause replay">
-                <span class="play-icon">&#9658;</span><span class="pause-icon hidden">&#10074;&#10074;</span>
-              </button>
               <button type="button" class="replay-step-btn" id="replay-step-next" title="Next stop or journey" aria-label="Next stop or journey"></button>
               <button type="button" class="replay-follow-btn" id="replay-follow" title="Recenter & follow marker" aria-label="Recenter and follow the marker"><span id="replay-follow-icon"></span></button>
-              <div class="replay-speed-control">
-                <input type="range" class="replay-speed-slider" id="replay-speed-slider" min="1" max="4" value="2" step="1" title="Replay speed" aria-label="Replay speed">
-                <span class="replay-speed-label" id="replay-speed-label">2x</span>
-              </div>
+              <button type="button" class="replay-speed-btn" id="replay-speed" title="Playback speed" aria-label="Playback speed">2×</button>
               <div class="replay-cycle-controls hidden" id="replay-cycle">
-                <button type="button" id="replay-cycle-prev" title="Previous point" aria-label="Previous point">&larr;</button>
-                <span class="replay-point-counter" id="replay-point-counter">Point 1 of 1</span>
-                <button type="button" id="replay-cycle-next" title="Next point" aria-label="Next point">&rarr;</button>
+                <button type="button" id="replay-cycle-prev" title="Previous fix in this minute" aria-label="Previous fix in this minute">&larr;</button>
+                <span class="replay-point-counter" id="replay-point-counter" title="Several fixes were recorded in this minute: step through them">Point 1 of 1</span>
+                <button type="button" id="replay-cycle-next" title="Next fix in this minute" aria-label="Next fix in this minute">&rarr;</button>
               </div>
             </div>
+            <button type="button" class="replay-tl-btn" id="replay-tl-btn" aria-label="Timeline" title="Timeline (T)"><span>Timeline</span><span id="replay-tl-icon"></span></button>
           </div>
           <div class="replay-day-segments" id="replay-day-segments"></div>
           <div class="replay-scrubber-wrapper">
+            <button type="button" class="replay-play-btn" id="replay-play" title="Play/Pause (Space)" aria-label="Play or pause replay">
+              <span class="play-icon"></span><span class="pause-icon hidden"></span>
+            </button>
             <span class="replay-time-label">00:00</span>
             <div class="replay-scrubber-track">
               <div class="replay-density-container" id="replay-density"></div>
@@ -170,6 +184,7 @@
           </summary>
           <div class="period-picker__panel">
             <div id="period-calendar"></div>
+            <p class="period-picker__hint">Click a day to show it. Click a second day to show the days in between.</p>
             <div class="period-picker__legend">
               <span class="timeline-rail__heat-legend"><span>less</span><span class="heat-swatch heat-0"></span><span class="heat-swatch heat-1"></span><span class="heat-swatch heat-2"></span><span class="heat-swatch heat-3"></span><span class="heat-swatch heat-4"></span><span class="heat-swatch heat-5"></span><span>more</span></span>
             </div>
@@ -201,6 +216,7 @@
         <div class="panel-content">
           <div class="panel-header" id="panel-header">
             <div class="sheet-grip" id="sheet-grip" aria-hidden="true"></div>
+            <div class="sheet-controls" id="sheet-controls"><span id="sheet-clock" aria-hidden="true"></span></div>
             <button class="btn btn-ghost btn-sm btn-circle" id="panel-close" title="Close panel" aria-label="Close panel"></button>
             <h3 class="panel-title" id="panel-title">Timeline</h3>
             <button class="btn btn-ghost btn-sm btn-circle panel-size" id="panel-size" title="Show more" aria-label="Show more" hidden></button>
@@ -212,7 +228,7 @@
                 <aside class="timeline-rail">
                   <div class="relative">
                     <span class="timeline-search-icon" id="search-icon"></span>
-                    <input type="text" placeholder="Search visits, places..." class="input input-sm input-bordered w-full pl-8" autocomplete="off" id="visit-search">
+                    <input type="text" placeholder="Search visits, places..." class="input input-sm input-bordered w-full pl-8" autocomplete="off" id="visit-search" aria-label="Search visits and places">
                   </div>
                   <div class="timeline-rail__section" id="place-tags-section" hidden>
                     <div class="timeline-rail__section-header">
@@ -286,13 +302,14 @@
       <dt><kbd class="kbd">S</kbd></dt><dd>Open settings</dd>
       <dt><kbd class="kbd">R</kbd></dt><dd>Toggle replay</dd>
       <dt><kbd class="kbd">Space</kbd></dt><dd>Play or pause replay</dd>
-      <dt><kbd class="kbd">←</kbd><kbd class="kbd">→</kbd></dt><dd>Previous / next day</dd>
-      <dt><kbd class="kbd">Esc</kbd></dt><dd>Close panel</dd>
+      <dt><kbd class="kbd">←</kbd><kbd class="kbd">→</kbd></dt><dd>Previous / next day (timeline open)</dd>
+      <dt><kbd class="kbd">Delete</kbd></dt><dd>Delete the selected points (while editing points)</dd>
+      <dt><kbd class="kbd">Esc</kbd></dt><dd>Close a menu, then the whole day, then the panel</dd>
       <dt><kbd class="kbd">?</kbd></dt><dd>Show shortcuts</dd>
     </dl>
     <div class="modal-action"><form method="dialog"><button class="btn btn-sm">Close</button></form></div>
   </div>
-  <form method="dialog" class="modal-backdrop"><button>Close</button></form>
+  <form method="dialog" class="modal-backdrop"><button tabindex="-1" aria-hidden="true">Close</button></form>
 </dialog>
 
 <dialog id="getting-started" class="modal" aria-labelledby="gs-title">
@@ -301,11 +318,11 @@
     <ol class="steps-list">
       <li><b>Home Assistant records for you.</b> Every person in Home Assistant is tracked as their phone reports a location. Nothing to set up.</li>
       <li><b>Bring your history.</b> Import Google Takeout, GPX, KML, OwnTracks, a Dawarich export and more under <a href="#data/imports">My data → Imports</a>, or pull what Home Assistant already recorded under <a href="#settings/home-assistant">Settings → Home Assistant</a>.</li>
-      <li><b>Open the timeline</b> (<kbd class="kbd">T</kbd>) to see where the day went. Name a stop once with ✎ and it is named everywhere.</li>
+      <li><b>Open the timeline</b> (<kbd class="kbd">T</kbd>) to see where the day went. Name a stop once with ✎ (on a phone, tap the stop first) and it is named everywhere.</li>
     </ol>
     <div class="modal-action"><form method="dialog"><button class="btn btn-primary btn-sm">Got it</button></form></div>
   </div>
-  <form method="dialog" class="modal-backdrop"><button>Close</button></form>
+  <form method="dialog" class="modal-backdrop"><button tabindex="-1" aria-hidden="true">Close</button></form>
 </dialog>
 
 <script type="module" src="app.js"></script>

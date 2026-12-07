@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -148,9 +147,14 @@ func (s *Store) NotesList(userID int64, q string, limit int) []Note {
 	return scanNotes(rows)
 }
 
-func (s *Store) DeleteNote(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM notes WHERE id = ?`, id)
-	return err
+// DeleteNote removes a note; found is false when there was none with that id.
+func (s *Store) DeleteNote(id int64) (found bool, err error) {
+	res, err := s.db.Exec(`DELETE FROM notes WHERE id = ?`, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // applyNotes puts notes on the stops they are about, the day's note on the day, and a place's note on
@@ -187,9 +191,14 @@ func applyNotes(day *DaySummary, notes []Note, places map[string]string) {
 // PUT /api/notes {kind, user, ref, start, end, label, body}
 func (s *Server) handleSaveNote(w http.ResponseWriter, r *http.Request) {
 	var n Note
-	if json.NewDecoder(r.Body).Decode(&n) != nil {
-		httpErr(w, 400, fmt.Errorf("bad request"))
+	if !decodeJSON(w, r, &n, 0) {
 		return
+	}
+	if n.Kind == "visit" || n.Kind == "day" {
+		if _, err := s.st.User(n.User); err != nil {
+			httpErr(w, 400, fmt.Errorf("no such person"))
+			return
+		}
 	}
 	switch n.Kind {
 	case "visit":
@@ -198,8 +207,8 @@ func (s *Server) handleSaveNote(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "day":
-		if n.User == 0 || !dateRe.MatchString(n.Ref) {
-			httpErr(w, 400, fmt.Errorf("a day note needs a person and a date"))
+		if _, err := time.Parse("2006-01-02", n.Ref); n.User == 0 || !dateRe.MatchString(n.Ref) || err != nil {
+			httpErr(w, 400, fmt.Errorf("a day note needs a person and a real date (YYYY-MM-DD)"))
 			return
 		}
 	case "place":
@@ -235,13 +244,17 @@ func (s *Server) handleNotes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteNote(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		httpErr(w, 400, fmt.Errorf("bad id"))
+	id, ok := pathID(w, r, "")
+	if !ok {
 		return
 	}
-	if err := s.st.DeleteNote(id); err != nil {
+	found, err := s.st.DeleteNote(id)
+	if err != nil {
 		httpErr(w, 500, err)
+		return
+	}
+	if !found {
+		httpErr(w, 404, fmt.Errorf("no such note"))
 		return
 	}
 	s.changed()
@@ -275,7 +288,10 @@ func (s *Server) handleRenameGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct{ From, To string }
-	if json.NewDecoder(r.Body).Decode(&in) != nil || strings.TrimSpace(in.From) == "" {
+	if !decodeJSON(w, r, &in, 0) {
+		return
+	}
+	if strings.TrimSpace(in.From) == "" {
 		httpErr(w, 400, fmt.Errorf("from and to required"))
 		return
 	}

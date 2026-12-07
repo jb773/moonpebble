@@ -70,6 +70,7 @@ type ImportOptions struct {
 	Thin   bool         // skip positions that repeat the previous one
 	Cancel *atomic.Bool // set to stop the import; what it stored is then removed
 	Batch  string       // files imported together share a batch, which is how the list groups them
+	Dedupe []string     // sources whose fixes are not stored again (the person's own); see Inserter.DedupeAgainst
 }
 
 func newSink(st *Store, source string) (*sink, error) {
@@ -153,7 +154,7 @@ func (k *sink) finish() (ImportResult, error) {
 	for _, r := range k.ranges {
 		k.st.db.Exec(`UPDATE points SET activity = ? WHERE source = ? AND ts BETWEEN ? AND ? AND activity IS NULL`, r.activity, k.source, r.from, r.to)
 	}
-	res := ImportResult{Points: k.in.Inserted, Files: k.files, Repeats: k.repeats}
+	res := ImportResult{Points: k.in.Inserted, Files: k.files, Repeats: k.repeats, Duplicates: k.in.Duplicates}
 	res.Seen = k.in.Seen + k.skipped
 	res.Skipped = res.Seen - res.Points
 	// Names from the export become places, unless something is already
@@ -185,6 +186,10 @@ func ImportFileWith(st *Store, path, name, source string, opt ImportOptions) (Im
 	}
 	k.thin = opt.Thin
 	k.cancel = opt.Cancel
+	if err := k.in.DedupeAgainst(opt.Dedupe); err != nil {
+		k.abort()
+		return ImportResult{}, err
+	}
 	if err := importPath(k, path, name, 0); err != nil {
 		k.abort()
 		return ImportResult{}, err
@@ -380,7 +385,14 @@ func importZip(k *sink, path string, depth int) error {
 	return nil
 }
 
+// maxZipEntry caps one extracted file: a small zip that unpacks to terabytes must not fill the disk the
+// database lives on. Real location exports are far below it.
+var maxZipEntry int64 = 8 << 30
+
 func extractTemp(f *zip.File, dir string) (string, error) {
+	if f.UncompressedSize64 > uint64(maxZipEntry) {
+		return "", fmt.Errorf("%s is too large to unpack (over %d GB)", f.Name, maxZipEntry>>30)
+	}
 	rc, err := f.Open()
 	if err != nil {
 		return "", err
@@ -391,7 +403,13 @@ func extractTemp(f *zip.File, dir string) (string, error) {
 		return "", err
 	}
 	defer tmp.Close()
-	if _, err := io.Copy(tmp, rc); err != nil {
+	// The declared size can lie: the copy itself is capped too.
+	n, err := io.Copy(tmp, io.LimitReader(rc, maxZipEntry+1))
+	if err == nil && n > maxZipEntry {
+		err = fmt.Errorf("%s is too large to unpack (over %d GB)", f.Name, maxZipEntry>>30)
+	}
+	if err != nil {
+		tmp.Close()
 		os.Remove(tmp.Name())
 		return "", err
 	}

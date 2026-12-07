@@ -108,9 +108,13 @@ func (s *Server) summarize(t Trip, detail bool) (TripSummary, []TripDay, []TripP
 	}
 	loc := s.locNow()
 	countries, cities := map[string]bool{}, map[string]bool{}
+	homeCities := map[string]bool{}
+	atHome := s.homeTest(*u, loc, time.Unix(t.Start, 0).In(loc).AddDate(-2, 0, 0))
 	places := map[string]*TripPlace{}
 	var days []TripDay
 	var route [][3]float64
+	var prevEnd int64 = -1
+	prevName := ""
 	s.tripDays(t, *u, loc, func(day time.Time, d DaySummary) {
 		td := TripDay{Date: day.Format("2006-01-02")}
 		for _, e := range d.Entries {
@@ -119,35 +123,55 @@ func (s *Server) summarize(t Trip, detail bool) (TripSummary, []TripDay, []TripP
 			}
 			if e.Kind == "move" {
 				td.DistanceM += e.DistanceM
+				// Every metre in one mode, so "How you moved" adds up to the distance.
+				counted := 0.0
 				for _, sg := range e.Segments {
 					if sg.Mode != "stationary" {
 						sum.Modes[sg.Mode] += sg.DistanceM
+						counted += sg.DistanceM
 					}
 				}
+				if rest := e.DistanceM - counted; rest >= 1 && len(e.Segments) == 0 {
+					sum.Modes[firstNonEmpty(e.Mode, "unknown")] += rest
+				}
+				prevEnd = -1
 				continue
 			}
 			td.Visits++
 			name, kind := placeName(e)
+			home := atHome(e)
 			if a := s.stayAddress(e); a != nil {
 				if a.Country != "" {
 					countries[a.Country] = true
 				}
 				if a.City != "" {
-					cities[a.City] = true
+					if home {
+						homeCities[a.City] = true
+					} else {
+						cities[a.City] = true
+					}
 				}
 				if kind == "unknown" {
 					name, kind = a.Label, "address"
 				}
 			}
+			// One stay through midnight arrives as two entries: one visit, as on the place page.
+			cont := e.Start == day.Unix() && prevEnd == e.Start && prevName == name
+			prevEnd, prevName = e.End, name
 			if len(td.Places) < 6 && name != "Unknown place" {
 				td.Places = append(td.Places, name)
+			}
+			if home {
+				continue // the trip's places are where it went
 			}
 			p := places[name]
 			if p == nil {
 				p = &TripPlace{Name: name, Kind: kind, Lat: e.Lat, Lon: e.Lon, First: e.Start}
 				places[name] = p
 			}
-			p.Visits++
+			if !cont {
+				p.Visits++
+			}
 			p.DurationS += e.End - e.Start
 		}
 		if len(d.Track) > 0 || td.Visits > 0 {
@@ -157,6 +181,9 @@ func (s *Server) summarize(t Trip, detail bool) (TripSummary, []TripDay, []TripP
 		route = append(route, d.Track...)
 		days = append(days, td)
 	})
+	for c := range homeCities {
+		delete(cities, c) // where you live is not where you went
+	}
 	sum.Countries, sum.Cities = sortedKeys(countries), sortedKeys(cities)
 	sum.Route = encodePolyline(simplify(route, 200, 250))
 	var pl []TripPlace
@@ -209,7 +236,10 @@ func (s *Server) home(u User, loc *time.Location, from time.Time) (float64, floa
 	type acc struct{ lat, lon, dur float64 }
 	cells := map[string]*acc{}
 	zones := s.allZones()
-	for d := from; d.Before(time.Now()); d = d.AddDate(0, 0, 7) { // a sample day a week is enough
+	// Whole days only: the day cache is keyed by date, and a day built from noon on would be cached as the
+	// whole day for Stats and the calendar to read.
+	f := from.In(loc)
+	for d := time.Date(f.Year(), f.Month(), f.Day(), 0, 0, 0, 0, loc); d.Before(time.Now()); d = d.AddDate(0, 0, 7) { // a sample day a week is enough
 		for _, e := range cachedUserDay(s.st, u, d, loc, s.cfg.Timeline, zones).Entries {
 			if e.Kind == "stay" {
 				k := gridKey(e.Lat, e.Lon)
@@ -234,21 +264,27 @@ func (s *Server) home(u User, loc *time.Location, from time.Time) (float64, floa
 	return best.lat, best.lon, true
 }
 
-// dataDays lists local dates with any points in [from, to).
+// dataDays lists local dates with any points in [from, to). Each fix is put on its own local date: the rows
+// are quarter hours (every zone's offset is a whole number of them), turned into dates in Go, so a range
+// that crosses a daylight-saving change puts every fix on the right day.
 func (s *Server) dataDays(u User, from, to time.Time, loc *time.Location) []time.Time {
-	_, off := from.Zone()
-	q, args := sourceFilter(`SELECT DISTINCT (ts + ?) / 86400 FROM points WHERE ts >= ? AND ts < ?`, []any{off, from.Unix(), to.Unix()}, u.AllSources())
+	q, args := sourceFilter(`SELECT DISTINCT ts / 900 FROM points WHERE ts >= ? AND ts < ?`, []any{from.Unix(), to.Unix()}, u.AllSources())
 	rows, err := s.st.db.Query(q, args...)
 	if err != nil {
 		return nil
 	}
 	defer rows.Close()
+	seen := map[time.Time]bool{}
 	var out []time.Time
 	for rows.Next() {
 		var n int64
 		rows.Scan(&n)
-		t := time.Unix(n*86400, 0).UTC()
-		out = append(out, time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc))
+		t := time.Unix(n*900, 0).In(loc)
+		d := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc)
+		if !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Before(out[j]) })
 	return out
@@ -578,7 +614,8 @@ func (s *Server) tripSummary(t Trip) TripSummary {
 	now := time.Now().In(loc)
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc).Unix()
 	finished := t.End < today
-	key := fmt.Sprintf("%d|%d|%d|%d|%s|%s", t.ID, t.UserID, t.Start, t.End, t.Name, loc)
+	// Everything the summary shows is in the key, notes too, so an edit is never answered with the old trip.
+	key := fmt.Sprintf("%d|%d|%d|%d|%q|%q|%d|%s", t.ID, t.UserID, t.Start, t.End, t.Name, t.Notes, t.Created, loc)
 	gen := historyGen.Load()
 	if finished {
 		tripCacheMu.Lock()
@@ -588,22 +625,39 @@ func (s *Server) tripSummary(t Trip) TripSummary {
 			return e.sum
 		}
 	}
-	sum, _, _ := s.summarize(t, false)
-	// A trip read while addresses are still being looked up is missing its countries and cities; do not keep it.
-	if finished && s.geo.Pending() == 0 {
-		tripCacheMu.Lock()
-		if len(tripCache) > 500 {
-			tripCache = map[string]tripSumEntry{}
+	// The warmer and a visitor asking for the same trip share one computation.
+	return tripFlight.do(fmt.Sprintf("%s|%d", key, gen), func() TripSummary {
+		sum, _, _ := s.summarize(t, false)
+		// A trip read while addresses are still being looked up is missing its countries and cities; do not keep it.
+		if finished && s.geo.Pending() == 0 {
+			tripCacheMu.Lock()
+			if len(tripCache) >= 500 {
+				// Make room by dropping entries from an older history first, then any.
+				for k, e := range tripCache {
+					if e.gen != gen || len(tripCache) >= 500 {
+						delete(tripCache, k)
+					}
+					if len(tripCache) < 450 {
+						break
+					}
+				}
+			}
+			tripCache[key] = tripSumEntry{gen, sum}
+			tripCacheMu.Unlock()
 		}
-		tripCache[key] = tripSumEntry{gen, sum}
-		tripCacheMu.Unlock()
-	}
-	return sum
+		return sum
+	})
 }
 
+var tripFlight flightGroup[TripSummary]
+
 func (s *Server) handleTrips(w http.ResponseWriter, r *http.Request) {
-	uid, _ := strconv.ParseInt(r.URL.Query().Get("user"), 10, 64)
-	trips := s.st.Trips(uid)
+	u := s.userParam(r)
+	if u == nil {
+		httpErr(w, 400, fmt.Errorf("user required"))
+		return
+	}
+	trips := s.st.Trips(u.ID)
 	out := make([]TripSummary, len(trips))
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
@@ -621,7 +675,10 @@ func (s *Server) handleTrips(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTrip(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	id, ok := pathID(w, r, "")
+	if !ok {
+		return
+	}
 	t, err := s.st.Trip(id)
 	if err != nil {
 		httpErr(w, 404, err)
@@ -688,6 +745,7 @@ func (s *Server) warmTrips(ctx context.Context) {
 	for {
 		if gen := historyGen.Load(); gen != seen {
 			seen = gen
+			s.warmDays(ctx) // the stats page reads these days
 			s.warmTripsOnce(ctx)
 		}
 		select {
@@ -719,9 +777,22 @@ func (s *Server) warmTripsOnce(ctx context.Context) {
 	}
 }
 
+// tripSaveMu makes "is there already this trip? if not, add it" one step, so a double click adds one trip.
+var tripSaveMu sync.Mutex
+
 func (s *Server) handleSaveTrip(w http.ResponseWriter, r *http.Request) {
+	var id int64
+	if r.PathValue("id") != "" {
+		var ok bool
+		if id, ok = pathID(w, r, ""); !ok {
+			return
+		}
+	}
 	var t Trip
-	if err := json.NewDecoder(r.Body).Decode(&t); err != nil || strings.TrimSpace(t.Name) == "" || t.End <= t.Start {
+	if !decodeJSON(w, r, &t, 0) {
+		return
+	}
+	if strings.TrimSpace(t.Name) == "" || t.End <= t.Start {
 		httpErr(w, 400, fmt.Errorf("name, start and end required"))
 		return
 	}
@@ -730,14 +801,33 @@ func (s *Server) handleSaveTrip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t.Name = strings.TrimSpace(t.Name)
-	if id := r.PathValue("id"); id != "" {
-		t.ID, _ = strconv.ParseInt(id, 10, 64)
-		if _, err := s.st.db.Exec(`UPDATE trips SET user_id = ?, name = ?, start = ?, end = ?, notes = ? WHERE id = ?`, t.UserID, t.Name, t.Start, t.End, t.Notes, t.ID); err != nil {
+	tripSaveMu.Lock()
+	defer tripSaveMu.Unlock()
+	if id != 0 {
+		t.ID = id
+		res, err := s.st.db.Exec(`UPDATE trips SET user_id = ?, name = ?, start = ?, end = ?, notes = ? WHERE id = ?`, t.UserID, t.Name, t.Start, t.End, t.Notes, t.ID)
+		if err != nil {
 			httpErr(w, 500, err)
 			return
 		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			httpErr(w, 404, fmt.Errorf("no such trip"))
+			return
+		}
+		s.st.db.QueryRow(`SELECT created FROM trips WHERE id = ?`, t.ID).Scan(&t.Created)
 	} else {
-		res, err := s.st.db.Exec(`INSERT INTO trips (user_id, name, start, end, notes, created) VALUES (?,?,?,?,?,?)`, t.UserID, t.Name, t.Start, t.End, t.Notes, time.Now().Unix())
+		// The same person, start and end saved again (a double click, a retried request) is the trip that is
+		// already there: it is answered with that one, and nothing is added.
+		var have Trip
+		err := s.st.db.QueryRow(`SELECT id, user_id, name, start, end, notes, created FROM trips WHERE user_id = ? AND start = ? AND end = ? ORDER BY id LIMIT 1`,
+			t.UserID, t.Start, t.End).Scan(&have.ID, &have.UserID, &have.Name, &have.Start, &have.End, &have.Notes, &have.Created)
+		if err == nil {
+			w.Header().Set("X-Trip-Existing", "1")
+			writeJSON(w, have)
+			return
+		}
+		t.Created = time.Now().Unix()
+		res, err := s.st.db.Exec(`INSERT INTO trips (user_id, name, start, end, notes, created) VALUES (?,?,?,?,?,?)`, t.UserID, t.Name, t.Start, t.End, t.Notes, t.Created)
 		if err != nil {
 			httpErr(w, 500, err)
 			return
@@ -748,7 +838,18 @@ func (s *Server) handleSaveTrip(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteTrip(w http.ResponseWriter, r *http.Request) {
-	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	s.st.db.Exec(`DELETE FROM trips WHERE id = ?`, id)
+	id, ok := pathID(w, r, "")
+	if !ok {
+		return
+	}
+	res, err := s.st.db.Exec(`DELETE FROM trips WHERE id = ?`, id)
+	if err != nil {
+		httpErr(w, 500, err)
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		httpErr(w, 404, fmt.Errorf("no such trip"))
+		return
+	}
 	writeJSON(w, map[string]bool{"ok": true})
 }

@@ -17,11 +17,22 @@ The map and timeline:
   - Visit rows and journey legs on a rail. Legs grow with their duration and expand to a
     track card.
 - **Visits on the map:** circles color-coded as named (green), address (blue) or unknown
-  (amber), with labels and popups.
+  (amber), with labels and popups. They are the *Visits* layer tile, off by default (the timeline already
+  lists the stops); turn it on in Layers, and editing points always shows them. A place visited several times
+  in the period is labeled once.
 - **Same bottom dock:** a range statistics pill and the replay dock. Also flash messages,
   a keyboard shortcuts dialog (`?`) and a getting-started dialog.
 - **Keyboard:** `T` timeline, `L` layers, `/` search, `C` tools, `S` settings, `R` replay,
-  `Space` play/pause, `←`/`→` change day, `Esc` close.
+  `Space` play/pause, `←`/`→` change day, `Delete` delete the selected points while editing, `Esc` close
+  (an open menu first, then the panel). `?` opens the shortcuts on every page; the rest work on the map.
+  A focused button, link or checkbox keeps `Space` and `Enter` for itself.
+- **Phones:** the date bar at the top has back and forward arrows beside the date, and **Now**. The
+  timeline is a pull-up sheet in two heights: half (the stops, with the map above) and full. Full takes
+  over the screen under the top bar, carrying the same date bar, a chevron to fold back to half, and the
+  day's tools (select, note, add a place). Tap a stop to select it, then the pencil on it to edit;
+  when editing points, drag a point with a finger to move it. Map attribution folds
+  into the ⓘ, which tucks behind the half timeline.
+- **Computers:** one layout: the Replay bar runs along the foot of the map, always, beside the side card.
 
 My data pages:
 

@@ -42,8 +42,9 @@ export function openPlaceEditor(o) {
     }
     const dlg = document.createElement("dialog")
     dlg.className = "modal place-editor"
+    dlg.setAttribute("aria-labelledby", "pe-title")
     dlg.innerHTML = `<form class="modal-box" method="dialog">
-      <h3 class="modal-title">${editing ? "Edit place" : "Name this place"}</h3>
+      <h3 class="modal-title" id="pe-title">${editing ? "Edit place" : "Name this place"}</h3>
       <p class="hint">${o.label ? `<b>${esc(o.label)}</b> · ` : ""}<span class="muted">${o.lat.toFixed(5)}, ${o.lon.toFixed(5)}</span></p>
       <div class="place-editor__row">
         <label class="form-row form-row--stack place-editor__grow"><span class="label-text">Name</span><input class="input" id="pe-name" maxlength="80" value="${esc(editing?.name || o.name || "")}" placeholder="Home, Gym, Grandma's…"></label>
@@ -122,7 +123,8 @@ export function openPlaceEditor(o) {
       }
     }
     dlg.showModal()
-    $("#pe-name", dlg).focus()
+    // On a touch screen, focusing the name would pop the keyboard over the dialog before it was read.
+    if (!matchMedia("(hover: none)").matches) $("#pe-name", dlg).focus()
     $("#pe-name", dlg).select()
   })
 }

@@ -24,6 +24,8 @@ type PersonStatus struct {
 
 	DistanceToday float64 // meters
 	DistanceMonth float64
+	DayStart      int64 // local midnight today and the first of the month: when those two start from 0
+	MonthStart    int64
 	VisitsToday   int
 	TripsToday    int
 	MovingTodayS  int64
@@ -128,6 +130,7 @@ func (c *statusCalc) compute(u User, loc *time.Location, now time.Time) PersonSt
 		UserID: u.ID, Name: u.Name, Slug: userSlug(u), Person: u.Person,
 		Date: dayStart.Format("2006-01-02"), PointsToday: day.Points,
 		DistanceToday: day.DistanceM, Mode: "unknown", PlaceKind: "unknown",
+		DayStart: dayStart.Unix(), MonthStart: time.Date(dayStart.Year(), dayStart.Month(), 1, 0, 0, 0, 0, loc).Unix(),
 	}
 	if p, _ := c.st.PointBefore(sources, now.Unix()+1); p != nil {
 		ps.LastSeen = p.TS
@@ -166,6 +169,17 @@ func (c *statusCalc) compute(u User, loc *time.Location, now time.Time) PersonSt
 		}
 	}
 	c.followNewest(&ps, day, zones, now.Unix())
+	// Days are cut at midnight, so a stay that began before today opens at 12:00 AM. Say when it really began.
+	if ps.Mode == "stationary" && ps.Place != "" {
+		switch {
+		case ps.PlaceSince == dayStart.Unix():
+			ps.PlaceSince = c.stayBegan(u, loc, zones, dayStart, ps.Place, ps.PlaceZone, ps.PlaceSince)
+		case ps.PlaceSince == 0 && len(day.Entries) == 0:
+			if began := c.stayBegan(u, loc, zones, dayStart, ps.Place, ps.PlaceZone, dayStart.Unix()); began < dayStart.Unix() {
+				ps.PlaceSince = began
+			}
+		}
+	}
 	// The street address of where they are, even at a named place ("Home" is
 	// 17 Elm Street). Only addresses already looked up are used; a miss is
 	// queued and shows on a later report. Nothing while moving: it would be
@@ -184,6 +198,29 @@ func (c *statusCalc) compute(u User, loc *time.Location, now time.Time) PersonSt
 	}
 	ps.Week = append(ps.Week, summarizeDay(ps.Date, day))
 	return ps
+}
+
+// stayBegan follows a stay back through the days before it. A stay that ran through midnight is the last
+// entry of one day and the first of the next, at the same place; it began where the chain does. The walk is
+// short on purpose: it is a label on a card, and the day cache makes each step cheap.
+func (c *statusCalc) stayBegan(u User, loc *time.Location, zones []Zone, dayStart time.Time, place, zoneID string, since int64) int64 {
+	edge := dayStart.Unix()
+	for i := 1; i <= 30 && since == edge; i++ {
+		d := dayStart.AddDate(0, 0, -i)
+		prev := cachedUserDay(c.st, u, d, loc, c.cfg.Timeline, zones)
+		if len(prev.Entries) == 0 {
+			break
+		}
+		e := prev.Entries[len(prev.Entries)-1]
+		if e.Kind != "stay" || e.End != edge {
+			break
+		}
+		if name, _ := placeName(e); !(zoneID != "" && e.ZoneID == zoneID) && name != place {
+			break
+		}
+		since, edge = e.Start, d.Unix()
+	}
+	return since
 }
 
 // followNewest lets the newest fix overrule the timeline where they disagree. The timeline lags: a stop

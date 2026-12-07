@@ -1,8 +1,8 @@
 package main
 
 import (
-	"fmt"
-	"net/http"
+	"context"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -85,18 +85,18 @@ type Stats struct {
 	Records []StatsRecord      `json:"records"`
 	Shares  map[string]int64   `json:"time_shares"` // home, work, other, moving, untracked seconds
 	Pending int                `json:"geocoding_pending"`
+	Stale   bool               `json:"stale,omitempty"` // served from the last answer; a fresh one is being worked out
 }
 
 func (s *Server) years(u User) []int {
-	q, args := sourceFilter(`SELECT MIN(ts), MAX(ts) FROM points WHERE 1`, nil, u.AllSources())
-	var lo, hi *int64
-	s.st.db.QueryRow(q, args...).Scan(&lo, &hi)
-	if lo == nil || hi == nil {
+	// Bounds is a few index steps; MIN and MAX together over several sources read the whole index.
+	lo, hi := s.st.Bounds(u.AllSources())
+	if lo == 0 && hi == 0 {
 		return []int{}
 	}
 	loc := s.locNow()
 	var out []int
-	for y := time.Unix(*hi, 0).In(loc).Year(); y >= time.Unix(*lo, 0).In(loc).Year(); y-- {
+	for y := time.Unix(hi, 0).In(loc).Year(); y >= time.Unix(lo, 0).In(loc).Year(); y-- {
 		out = append(out, y)
 	}
 	return out
@@ -138,7 +138,9 @@ func (s *Server) computeStats(u User, year int) Stats {
 	cityCountry := map[string]string{}
 	var longestDay, longestTrip StatsRecord
 	mostPlaces := StatsRecord{Label: "Most places in a day", Unit: "places"}
-	for _, day := range s.dataDays(u, from, to, loc) {
+	days := s.dataDays(u, from, to, loc)
+	s.prefetchDays(context.Background(), u, days, loc, zones, min(4, runtime.NumCPU())) // cold days in parallel
+	for _, day := range days {
 		d := cachedUserDay(s.st, u, day, loc, s.cfg.Timeline, zones)
 		date := day.Format("2006-01-02")
 		m := &st.Months[int(day.Month())-1]
@@ -213,6 +215,13 @@ func (s *Server) computeStats(u User, year int) Stats {
 			atHome := hasHome && haversine(homeLat, homeLon, e.Lat, e.Lon) < 150
 			if homeGroup {
 				atHome = strings.EqualFold(e.Group, "home")
+			} else if atHome && kind == "address" && e.Place == "" {
+				// With no Home place, stops at home are known by their address, and the geocoder's nearest
+				// house moves with the GPS: one home became "17235" and "17231 Westmill Lane". Within the
+				// home's 150 m they are all called what home's own spot is called.
+				if ha, _ := s.geo.Cached(homeLat, homeLon); ha != nil {
+					name = ha.Label
+				}
 			}
 			switch {
 			case atHome:
@@ -352,18 +361,4 @@ func (s *Server) computeStats(u User, year int) Stats {
 		st.Records = []StatsRecord{}
 	}
 	return st
-}
-
-func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
-	u := s.userParam(r)
-	if u == nil {
-		httpErr(w, 400, fmt.Errorf("user required"))
-		return
-	}
-	// No year, or "all", is all time; a year narrows it.
-	year, err := strconv.Atoi(r.URL.Query().Get("year"))
-	if err != nil || year < 0 {
-		year = 0
-	}
-	writeJSON(w, s.computeStats(*u, year))
 }

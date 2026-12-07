@@ -13,6 +13,9 @@ The gear in the navbar opens *Settings*, (the parts that apply here):
   publishing sensors, and zones (group them or ignore them). Everything about Home Assistant is on this one page.
 - **Services**: address lookup, base map tiles, the default distance unit and the daily-file copy.
   Only administrators can change the Home Assistant and Services settings.
+- **Sensors**: what each person's phone sends Home Assistant besides its position (the speed on its
+  device tracker and its activity sensor) and what each stored fix ended up carrying, with hints when a
+  sensor is missing. Pick a period and a person; the log can be filtered by kind and downloaded as JSON.
 
 The map's *Layers* panel has the look, under the layer tiles: map style including **Custom** with the 17
 color themes and per-color pickers, globe view, route colors, base-map layer switches, point-of-interest

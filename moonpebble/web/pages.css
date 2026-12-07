@@ -1,0 +1,42 @@
+/* Pages (My data, Trips, Stats, Place, Settings): fixes that sit on top of the other stylesheets. */
+
+/* The page keeps room for its scrollbar, so the tab bar doesn't jump sideways between a short tab and a long one. */
+#page-data, #page-stats, #page-place, #page-settings, #page-trips:not(:has(.trip-page)) { scrollbar-gutter: stable; }
+
+/* A link that looks like a button is not underlined (Download backup, "show this day"). */
+.data-page a.btn, .data-page a.btn:hover { text-decoration: none; }
+/* A working button's spinner shows on any button colour. */
+.btn .spinner { border-color: currentColor; border-top-color: transparent; opacity: .75; }
+
+/* Export: the cards are download buttons, all alike until pointed at; none looks chosen. */
+.export-tile { cursor: pointer; transition: border-color .15s, background-color .15s; }
+.export-tile:hover, .export-tile:focus-visible { border-color: oklch(var(--p)); background: oklch(var(--p) / .06); }
+.export-tile:focus:not(:focus-visible) { outline: none; }
+.export-tile__go { margin-top: auto; padding-top: .35rem; display: inline-flex; align-items: center; gap: .3rem; font-style: normal; font-size: .8rem; font-weight: 600; color: oklch(var(--p)); }
+
+/* A dialog that opens on its title (phones, so the keyboard stays down) shows no focus ring there. */
+.modal-title:focus { outline: none; }
+
+/* Place page: six stat cards as two even rows of three (two columns on a phone), dates on one line. */
+.stat-tiles--6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.place-page .stat-tile b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 640px) { .stat-tiles--6 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+html[data-dl="phone"] .stat-tiles--6 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html[data-dl="phone"] .place-page .stat-tile b { font-size: 1.2rem; }
+/* By-day / by-month bars: a thin line where each month (or year) starts, instead of tinted columns. */
+.place-bars .vbars__col--sep::before { content: ""; position: absolute; left: -2px; top: 0; bottom: 1.2em; border-left: 1px dashed oklch(var(--bc) / .28); pointer-events: none; }
+
+/* Trip page: the side column is one column that may shrink, so a long name or row can't push it past the right edge. */
+.trip-side { grid-template-columns: minmax(0, 1fr); }
+.trip-side > * { min-width: 0; }
+.trip-head h1 { min-width: 0; overflow-wrap: anywhere; }
+html[data-dl="phone"] .trip-side { padding: 1rem; }
+
+/* Places table on a phone: no coordinates column, and the row buttons stay in view at the right. */
+html[data-dl="phone"] #place-table { min-width: 0; }
+html[data-dl="phone"] #place-table .place-loc { display: none; }
+html[data-dl="phone"] #place-table .place-acts { position: sticky; right: 0; background: oklch(var(--b1)); box-shadow: -8px 0 8px -8px rgb(0 0 0 / .35); }
+html[data-dl="phone"] #place-table .place-acts .btn { min-width: 2rem; height: 2rem; }
+
+/* Settings → Home Assistant zones: the name is the switch's own label. */
+.zone-list .toggle-row > label { display: grid; cursor: pointer; }

@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -117,8 +118,23 @@ func (s *Store) streamGroups(sources []string, from, to int64, keyOf func(int64)
 
 // Bounds is the time of the first and last stored point (0, 0 when empty).
 func (s *Store) Bounds(sources []string) (first, last int64) {
-	q, args := sourceFilter(`SELECT COALESCE(MIN(ts), 0), COALESCE(MAX(ts), 0) FROM points WHERE 1=1`, nil, sources)
-	s.db.QueryRow(q, args...).Scan(&first, &last)
+	if sources == nil {
+		s.rdb.QueryRow(`SELECT COALESCE(MIN(ts), 0) FROM points`).Scan(&first)
+		s.rdb.QueryRow(`SELECT COALESCE(MAX(ts), 0) FROM points`).Scan(&last)
+		return
+	}
+	// One source at a time, MIN and MAX apart: each is then a single step down the (source, ts) index.
+	for _, src := range sources {
+		var a, b sql.NullInt64
+		s.rdb.QueryRow(`SELECT MIN(ts) FROM points WHERE source = ?`, src).Scan(&a)
+		s.rdb.QueryRow(`SELECT MAX(ts) FROM points WHERE source = ?`, src).Scan(&b)
+		if a.Valid && (first == 0 || a.Int64 < first) {
+			first = a.Int64
+		}
+		if b.Valid && b.Int64 > last {
+			last = b.Int64
+		}
+	}
 	return
 }
 
@@ -179,8 +195,9 @@ func (s *Server) handleExportDaily(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="moonpebble-daily-files.zip"`)
 	zw := zip.NewWriter(w)
 	zo := zipOpener{zw}
-	key := dayKey(s.cfg.Loc)
-	err := dayWindows(from, to, s.cfg.Loc, 31, func(a, b int64) error {
+	loc := s.loc(r) // the zone days are cut in everywhere else (Home Assistant's, or the Settings one)
+	key := dayKey(loc)
+	err := dayWindows(from, to, loc, 31, func(a, b int64) error {
 		_, _, err := s.st.streamGroups(sources, a, b, key, func(k string) (io.WriteCloser, error) { return zo.open(dayPath(k)) })
 		return err
 	})
@@ -352,16 +369,12 @@ func (s *Server) restoreBackup(zpath string) (ImportResult, error) {
 		if err != nil {
 			return res, err
 		}
-		for _, t := range backupTables {
-			n, err := restoreRows(tx, t, bf.Tables[t])
-			if err != nil {
-				tx.Rollback()
-				return res, err
-			}
-			if t == "places" {
-				res.Places = n
-			}
+		n, err := restoreTables(tx, bf.Tables)
+		if err != nil {
+			tx.Rollback()
+			return res, err
 		}
+		res.Places = n
 		if err := tx.Commit(); err != nil {
 			return res, err
 		}
@@ -476,6 +489,29 @@ func dirName(s string) string {
 	return s
 }
 
+// userDirNames gives every person a folder name of their own: their name in lower case with hyphens, as
+// before, unless that is shared with someone else, empty (a name in another script), or one of the
+// folders with a meaning of their own; then the person's id is added ("sam-smith-2", "person-3").
+func userDirNames(users []User) map[int64]string {
+	reserved := map[string]bool{"unassigned": true, "unnamed": true, "imported": true, "failed": true, "export": true}
+	count := map[string]int{}
+	for _, u := range users {
+		count[dirName(u.Name)]++
+	}
+	out := map[int64]string{}
+	for _, u := range users {
+		n := dirName(u.Name)
+		switch {
+		case n == "unnamed":
+			n = fmt.Sprintf("person-%d", u.ID)
+		case count[n] > 1 || reserved[n]:
+			n = fmt.Sprintf("%s-%d", n, u.ID)
+		}
+		out[u.ID] = n
+	}
+	return out
+}
+
 // fileWriter writes to a temp file and renames it into place on Close, so a
 // reader on the share never sees half a day.
 type fileWriter struct {
@@ -551,11 +587,12 @@ func (s *Server) runExport(dir string, full bool) (files int, points int64, err 
 		sources []string
 	}
 	var groups []group
+	names := userDirNames(users)
 	for _, u := range users {
 		for _, src := range u.AllSources() {
 			owned[src] = true
 		}
-		groups = append(groups, group{dirName(u.Name), u.AllSources()})
+		groups = append(groups, group{names[u.ID], u.AllSources()})
 	}
 	if infos, e := s.st.Sources(); e == nil {
 		var rest []string
@@ -569,11 +606,14 @@ func (s *Server) runExport(dir string, full bool) (files int, points int64, err 
 		}
 	}
 	now := time.Now()
+	loc := s.locNow() // days are cut in the zone the rest of the app uses
 	var since int64
 	if m, e := time.Parse(time.RFC3339, s.st.Setting(exportMarker, "")); e == nil && !full {
-		since = m.AddDate(0, 0, -3).Unix()
+		// From midnight: a day file is always rewritten whole, never with only the part after "since".
+		t := m.AddDate(0, 0, -3).In(loc)
+		since = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc).Unix()
 	}
-	key := dayKey(s.cfg.Loc)
+	key := dayKey(loc)
 	for _, g := range groups {
 		first, last := s.st.Bounds(g.sources)
 		if first == 0 {
@@ -581,7 +621,7 @@ func (s *Server) runExport(dir string, full bool) (files int, points int64, err 
 		}
 		from := max(first, since)
 		root := filepath.Join(dir, g.name)
-		e := dayWindows(from, last+1, s.cfg.Loc, 31, func(a, b int64) error {
+		e := dayWindows(from, last+1, loc, 31, func(a, b int64) error {
 			p, n, e := s.st.streamGroups(g.sources, a, b, key, dirOpener(root))
 			points += p
 			files += n
@@ -655,4 +695,243 @@ func (s *Server) handleExportRun(w http.ResponseWriter, r *http.Request) {
 	go s.exportToDir(r.URL.Query().Get("full") == "1")
 	w.WriteHeader(http.StatusAccepted)
 	writeJSON(w, map[string]bool{"started": true})
+}
+
+// ---- restoring people and places into an install that already has some ----
+
+// restoreTables adds a backup's people, places and everything hanging on them. Ids are matched, never
+// trusted: a backup person whose id is taken here by someone else gets a new id, and their decisions,
+// trips, notes and sources follow them there; nothing of theirs ever lands on a local person. Someone who
+// is here already (the same Home Assistant person, or the same id with the same name) is matched, and rows
+// already present are not added twice. It returns how many places were added.
+func restoreTables(tx *sql.Tx, tables map[string][]map[string]any) (int64, error) {
+	cols := map[string]map[string]bool{}
+	for _, t := range backupTables {
+		have := map[string]bool{}
+		ti, err := tx.Query("SELECT name FROM pragma_table_info(?)", t)
+		if err != nil {
+			return 0, err
+		}
+		for ti.Next() {
+			var n string
+			ti.Scan(&n)
+			have[n] = true
+		}
+		ti.Close()
+		cols[t] = have
+	}
+	insert := func(table string, row map[string]any, keepID bool) (int64, error) {
+		var cs []string
+		var args []any
+		for c, v := range row {
+			if !identRe.MatchString(c) || !cols[table][c] || (c == "id" && !keepID) {
+				continue
+			}
+			cs = append(cs, c)
+			args = append(args, v)
+		}
+		if len(cs) == 0 {
+			return 0, nil
+		}
+		res, err := tx.Exec("INSERT OR IGNORE INTO "+table+" ("+strings.Join(cs, ",")+") VALUES (?"+strings.Repeat(",?", len(cs)-1)+")", args...)
+		if err != nil {
+			return 0, fmt.Errorf("%s: %w", table, err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return 0, nil
+		}
+		return res.LastInsertId()
+	}
+	idFree := func(table string, id int64) bool {
+		var one int
+		return tx.QueryRow("SELECT 1 FROM "+table+" WHERE id = ?", id).Scan(&one) != nil
+	}
+
+	// People.
+	umap := map[int64]int64{}
+	for _, row := range tables["users"] {
+		oid, ok := rowInt(row["id"])
+		if !ok {
+			continue
+		}
+		name, person := rowStr(row["name"]), rowStr(row["person"])
+		var lid int64
+		if person != "" && tx.QueryRow(`SELECT id FROM users WHERE person = ?`, person).Scan(&lid) == nil {
+			umap[oid] = lid // the same Home Assistant person: the same one
+			continue
+		}
+		var lname, lperson string
+		if tx.QueryRow(`SELECT name, COALESCE(person, '') FROM users WHERE id = ?`, oid).Scan(&lname, &lperson) == nil {
+			if lname == name && lperson == person {
+				umap[oid] = oid
+				continue
+			}
+			nid, err := insert("users", row, false) // the id is someone else's here
+			if err != nil {
+				return 0, err
+			}
+			if nid != 0 {
+				umap[oid] = nid
+			}
+			continue
+		}
+		nid, err := insert("users", row, true)
+		if err != nil {
+			return 0, err
+		}
+		if nid != 0 {
+			umap[oid] = oid
+		}
+	}
+	mapUser := func(row map[string]any) (map[string]any, bool) {
+		oid, ok := rowInt(row["user_id"])
+		if !ok {
+			return nil, false
+		}
+		if oid == 0 {
+			return row, true // not about a person (a place's note)
+		}
+		nid, ok := umap[oid]
+		if !ok {
+			return nil, false // a person who was not restored: their rows are not given to anyone else
+		}
+		out := make(map[string]any, len(row))
+		for k, v := range row {
+			out[k] = v
+		}
+		out["user_id"] = nid
+		return out, true
+	}
+
+	// Places.
+	pmap := map[int64]int64{}
+	var placesAdded int64
+	for _, row := range tables["places"] {
+		oid, ok := rowInt(row["id"])
+		if !ok {
+			continue
+		}
+		name := rowStr(row["name"])
+		lat, _ := row["lat"].(float64)
+		lon, _ := row["lon"].(float64)
+		var lid int64
+		if tx.QueryRow(`SELECT id FROM places WHERE name = ? AND abs(lat - ?) < 0.00001 AND abs(lon - ?) < 0.00001 ORDER BY id = ? DESC LIMIT 1`, name, lat, lon, oid).Scan(&lid) == nil {
+			pmap[oid] = lid
+			continue
+		}
+		nid, err := insert("places", row, idFree("places", oid))
+		if err != nil {
+			return 0, err
+		}
+		if nid != 0 {
+			pmap[oid] = nid
+			placesAdded++
+		}
+	}
+
+	// Which sources are whose: a source that already belongs to someone here stays theirs.
+	for _, row := range tables["user_sources"] {
+		if r, ok := mapUser(row); ok {
+			if _, err := insert("user_sources", r, false); err != nil {
+				return 0, err
+			}
+		}
+	}
+
+	// Rows about a person: matched by what they say, so restoring twice adds nothing.
+	same := map[string]string{
+		"visit_reviews":  `SELECT 1 FROM visit_reviews WHERE user_id = ? AND start = ? AND end = ? AND status = ?`,
+		"mode_overrides": `SELECT 1 FROM mode_overrides WHERE user_id = ? AND start = ? AND end = ? AND mode = ?`,
+		"trips":          `SELECT 1 FROM trips WHERE user_id = ? AND start = ? AND end = ? AND name = ?`,
+	}
+	fourth := map[string]string{"visit_reviews": "status", "mode_overrides": "mode", "trips": "name"}
+	for _, t := range []string{"visit_reviews", "mode_overrides", "trips"} {
+		for _, row := range tables[t] {
+			r, ok := mapUser(row)
+			if !ok || r["user_id"] == nil {
+				continue
+			}
+			var one int
+			if tx.QueryRow(same[t], r["user_id"], r["start"], r["end"], r[fourth[t]]).Scan(&one) == nil {
+				continue
+			}
+			id, _ := rowInt(r["id"])
+			if _, err := insert(t, r, id > 0 && idFree(t, id)); err != nil {
+				return 0, err
+			}
+		}
+	}
+	for _, row := range tables["notes"] {
+		r, ok := mapUser(row)
+		if !ok {
+			continue
+		}
+		ref := rowStr(r["ref"])
+		if strings.HasPrefix(ref, "place:") {
+			oid, err := strconv.ParseInt(strings.TrimPrefix(ref, "place:"), 10, 64)
+			nid, ok := pmap[oid]
+			if err != nil || !ok {
+				continue // the place it was about is not here
+			}
+			r["ref"] = fmt.Sprintf("place:%d", nid)
+		}
+		var one int
+		if tx.QueryRow(`SELECT 1 FROM notes WHERE kind = ? AND user_id = ? AND ref = ? AND start = ? AND end = ? AND body = ?`,
+			r["kind"], r["user_id"], r["ref"], r["start"], r["end"], r["body"]).Scan(&one) == nil {
+			continue
+		}
+		id, _ := rowInt(r["id"])
+		if _, err := insert("notes", r, id > 0 && idFree("notes", id)); err != nil {
+			return 0, err
+		}
+	}
+	for _, row := range tables["imports"] {
+		var one int
+		if tx.QueryRow(`SELECT 1 FROM imports WHERE source = ? AND name = ? AND created = ?`, row["source"], row["name"], row["created"]).Scan(&one) == nil {
+			continue
+		}
+		id, _ := rowInt(row["id"])
+		if _, err := insert("imports", row, id > 0 && idFree("imports", id)); err != nil {
+			return 0, err
+		}
+	}
+	for _, row := range tables["zone_groups"] {
+		if _, err := insert("zone_groups", row, true); err != nil {
+			return 0, err
+		}
+	}
+	for _, row := range tables["settings"] {
+		key := rowStr(row["key"])
+		if strings.HasPrefix(key, "trip_dismissed_") {
+			oid, err := strconv.ParseInt(strings.TrimPrefix(key, "trip_dismissed_"), 10, 64)
+			nid, ok := umap[oid]
+			if err != nil || !ok {
+				continue
+			}
+			r := map[string]any{"key": fmt.Sprintf("trip_dismissed_%d", nid), "value": row["value"]}
+			row = r
+		}
+		if _, err := insert("settings", row, true); err != nil {
+			return 0, err
+		}
+	}
+	return placesAdded, nil
+}
+
+func rowInt(v any) (int64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return int64(x), true
+	case int64:
+		return x, true
+	case json.Number:
+		n, err := x.Int64()
+		return n, err == nil
+	}
+	return 0, false
+}
+
+func rowStr(v any) string {
+	s, _ := v.(string)
+	return s
 }

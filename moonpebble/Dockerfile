@@ -16,6 +16,6 @@ EXPOSE 3581
 VOLUME /data
 ENTRYPOINT ["/moonpebble"]
 
-LABEL io.hass.type="addon" io.hass.version="0.4.1" \
+LABEL io.hass.type="addon" io.hass.version="0.5.0" \
       org.opencontainers.image.title="Moonpebble" \
       org.opencontainers.image.licenses="AGPL-3.0"

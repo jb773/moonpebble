@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"hash/fnv"
 	"strconv"
@@ -66,7 +67,17 @@ func cachedUserDay(st *Store, u User, dayStart time.Time, loc *time.Location, cf
 		if ok && c.gen == gen {
 			return c.day
 		}
+		// The warmer, the stats page and the trips page often want the same day at once: build it once.
+		return dayFlight.do(key+"|"+strconv.FormatInt(gen, 10), func() DaySummary {
+			return buildCachedDay(st, u, dayStart, loc, cfg, zones, now, key, gen, true)
+		})
 	}
+	return buildCachedDay(st, u, dayStart, loc, cfg, zones, now, key, gen, false)
+}
+
+var dayFlight flightGroup[DaySummary]
+
+func buildCachedDay(st *Store, u User, dayStart time.Time, loc *time.Location, cfg TimelineConfig, zones []Zone, now time.Time, key string, gen int64, finished bool) DaySummary {
 	day := userDay(st, u, dayStart, loc, cfg, zones, nil, now)
 	thin := simplify(day.Track, 30, 120)
 	day.Track = make([][3]float64, len(thin))
@@ -76,10 +87,68 @@ func cachedUserDay(st *Store, u User, dayStart time.Time, loc *time.Location, cf
 	if finished {
 		dayCache.mu.Lock()
 		if len(dayCache.m) > 20000 {
-			dayCache.m = map[string]cachedDay{}
+			// Days from an older history can never be served again: they go first.
+			for k, c := range dayCache.m {
+				if c.gen != gen {
+					delete(dayCache.m, k)
+				}
+			}
+			if len(dayCache.m) > 20000 {
+				dayCache.m = map[string]cachedDay{}
+			}
 		}
 		dayCache.m[key] = cachedDay{gen, day}
 		dayCache.mu.Unlock()
 	}
 	return day
+}
+
+// prefetchDays fills the day cache for the finished days in days, a few at a time. A cold stats
+// page used to build every day one after the other; this keeps a few cores busy instead, and the
+// background warmer uses it too so that the page is rarely cold at all.
+func (s *Server) prefetchDays(ctx context.Context, u User, days []time.Time, loc *time.Location, zones []Zone, workers int) {
+	now := time.Now()
+	todo := make(chan time.Time)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for d := range todo {
+				cachedUserDay(s.st, u, d, loc, s.cfg.Timeline, zones)
+			}
+		}()
+	}
+	for _, d := range days {
+		if ctx.Err() != nil {
+			break
+		}
+		if d.AddDate(0, 0, 1).After(now) {
+			continue // today is never cached
+		}
+		todo <- d
+	}
+	close(todo)
+	wg.Wait()
+}
+
+// warmDays has every person's finished days cached before the stats page asks for them.
+func (s *Server) warmDays(ctx context.Context) {
+	users, err := s.st.Users()
+	if err != nil {
+		return
+	}
+	loc, zones := s.locNow(), s.allZones()
+	for _, u := range users {
+		if ctx.Err() != nil {
+			return
+		}
+		days := s.dataDays(u, time.Date(2000, 1, 1, 0, 0, 0, 0, loc), time.Now().AddDate(0, 0, 1), loc)
+		s.prefetchDays(ctx, u, days, loc, zones, 2) // two at a time: quick, but the add-on's other work comes first
+		if ctx.Err() == nil {
+			s.cachedStats(u, 0) // and the all-time page itself, so the first visit has an answer ready
+			s.cachedStats(u, time.Now().In(loc).Year())
+		}
+	}
+	s.warmPlaces(ctx) // and the pages people open most from there
 }

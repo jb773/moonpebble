@@ -44,6 +44,12 @@ lightest, then 5, 20 and 60 km. Days with nothing recorded have no shade.
     mode that fits how far it went. Trips are worked out when shown, so old data is corrected without re-importing.
 - **Visit review**:
   - Stops start as *suggested* unless a zone or one of your places names them.
+  - A stop needs the minimum stay (10 minutes by default). A phone that reports only every few minutes (Home
+    Assistant sends a position when it changes) gives a 10-minute stop two or three fixes, so a stop seen by at
+    least two fixes more than 90 seconds apart counts from 4 minutes. A red light never makes two reports that far
+    apart; a stop at the shop does.
+  - A fast "cycling" leg that starts or ends at a stop of up to 90 minutes next to a drive is the same car, unless
+    the phone said it was on a bike.
   - Confirm one, all, or a selection; decline ("not a visit": it folds into the trip
     around it); or merge visits.
   - Decisions are stored as time ranges, so they survive new data arriving, and every
@@ -69,3 +75,5 @@ lightest, then 5, 20 and 60 km. Days with nothing recorded have no shade.
 - **On a phone:** the top bar becomes two rows (logo and buttons, then the pages as tabs), a trip's map sits above
   its details on one scrolling page, tables scroll sideways inside their card, and pages never scroll sideways as a whole.
   Buttons are larger on touch screens and fields don't make iOS zoom in.
+
+- **Top speed:** the best speed held over two stretches from the positions, or the speed the phone itself reported (at two fixes in a row, or alone on a sparse track). Phones that deliver positions late can put two fixes 5 km apart 70 seconds apart; that is not a speed, so a reported reading outranks it.

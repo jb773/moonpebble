@@ -44,6 +44,12 @@ type HA struct {
 	admins   map[string]bool // HA user id -> is admin; nil = unknown
 	ignored  map[string]bool // zone ids the user wants treated as if they did not exist
 
+	// Latest speed and activity the phone reported on its own entities (a person entity carries neither).
+	hintMu    sync.Mutex
+	devSpeed  map[string]devHint // device_tracker id -> speed
+	devAct    map[string]devHint // device base name -> activity sensor state
+	personSrc map[string]string  // person entity -> the device tracker it follows (its "source")
+
 	// What the status popover shows.
 	unitSys     string // "mi" or "km" as Home Assistant has it, "" until known
 	since       int64  // when the current connection came up
@@ -285,6 +291,9 @@ func (h *HA) refresh(ctx context.Context) error {
 				name = strings.TrimPrefix(s.EntityID, "person.")
 			}
 			persons = append(persons, Person{Entity: s.EntityID, Name: name, HAUserID: uid, Picture: pic})
+			h.hintMu.Lock()
+			h.notePersonSource(s.EntityID, s)
+			h.hintMu.Unlock()
 		}
 		if strings.HasPrefix(s.EntityID, "zone.") {
 			lat, ok1 := toFloat(s.Attributes["latitude"])
@@ -298,7 +307,8 @@ func (h *HA) refresh(ctx context.Context) error {
 			if name == "" {
 				name = strings.TrimPrefix(s.EntityID, "zone.")
 			}
-			zones = append(zones, Zone{ID: s.EntityID, Name: name, Lat: lat, Lon: lon, RadiusM: r, Icon: icon})
+			passive, _ := s.Attributes["passive"].(bool)
+			zones = append(zones, Zone{ID: s.EntityID, Name: name, Lat: lat, Lon: lon, RadiusM: r, Icon: icon, Passive: passive})
 		}
 		if h.isTracked(s.EntityID) {
 			tracked = append(tracked, s.EntityID)
@@ -325,6 +335,143 @@ func (h *HA) isTracked(id string) bool {
 	return strings.HasPrefix(id, "person.")
 }
 
+// devHint is a speed or activity reading from the phone and when it arrived.
+type devHint struct {
+	speed  *float64
+	act    string
+	ts     int64
+	entity string // the activity sensor's entity id
+}
+
+const (
+	speedHintMaxAgeS = 120 // a speed older than this no longer describes where the fix is
+	actHintMaxAgeS   = 900 // activity changes slowly and is only reported on change
+)
+
+// activityDevice is the device name an activity sensor belongs to ("sensor.pixel_8_activity" -> "pixel_8"),
+// or "" if the entity is not one.
+func activityDevice(id string) string {
+	n, ok := strings.CutPrefix(id, "sensor.")
+	if !ok {
+		return ""
+	}
+	for _, suf := range []string{"_detected_activity", "_activity"} {
+		if b, ok := strings.CutSuffix(n, suf); ok && b != "" {
+			return b
+		}
+	}
+	return ""
+}
+
+// noteHint remembers a speed (from a device_tracker) or an activity (from the companion app's activity
+// sensor) so the next person fix can carry it. Reports whether the event was one of those.
+func (h *HA) noteHint(id string, s haState) bool {
+	now := s.LastUpdated.Unix()
+	if s.LastUpdated.IsZero() {
+		now = time.Now().Unix()
+	}
+	var ev *SensorEvent
+	defer func() {
+		if ev != nil {
+			h.logSensor(*ev)
+		}
+	}()
+	h.hintMu.Lock()
+	defer h.hintMu.Unlock()
+	if dev := activityDevice(id); dev != "" {
+		if h.devAct == nil {
+			h.devAct = map[string]devHint{}
+		}
+		a := s.State
+		if normalizeActivity(a) == "" {
+			a = "" // unknown / unavailable
+		}
+		h.devAct[dev] = devHint{act: a, ts: now, entity: id}
+		ev = &SensorEvent{TS: now, Person: h.personForDevice("", dev), Entity: id, Kind: sensorActivity, Text: s.State, Attrs: s.Attributes}
+		return true
+	}
+	if strings.HasPrefix(id, "device_tracker.") {
+		if h.devSpeed == nil {
+			h.devSpeed = map[string]devHint{}
+		}
+		var sp *float64
+		if v, ok := toFloat(s.Attributes["speed"]); ok && v >= 0 {
+			v *= haSpeedScale.Load()
+			sp = &v
+		}
+		h.devSpeed[id] = devHint{speed: sp, ts: now}
+		// Only the phones people follow: a household's other trackers (routers, tags) are not worth a log.
+		if person := h.personForDevice(id, ""); person != "" {
+			attrs := map[string]any{}
+			for _, k := range trackerAttrs {
+				if v, ok := s.Attributes[k]; ok {
+					attrs[k] = v
+				}
+			}
+			ev = &SensorEvent{TS: now, Person: person, Entity: id, Kind: sensorSpeed, Value: sp, Attrs: attrs}
+		}
+		return true
+	}
+	return false
+}
+
+// enrich adds the phone's latest speed and activity to a fix from its person entity.
+func (h *HA) enrich(p *Point, s haState) {
+	src, _ := s.Attributes["source"].(string)
+	if src == "" || !strings.HasPrefix(src, "device_tracker.") {
+		return
+	}
+	h.hintMu.Lock()
+	defer h.hintMu.Unlock()
+	h.notePersonSource(s.EntityID, s)
+	if p.Speed == nil {
+		if d, ok := h.devSpeed[src]; ok && d.speed != nil && p.TS-d.ts <= speedHintMaxAgeS && d.ts-p.TS <= speedHintMaxAgeS {
+			v := *d.speed
+			p.Speed = &v
+		}
+	}
+	if p.Activity == "" {
+		if d, ok := h.devAct[strings.TrimPrefix(src, "device_tracker.")]; ok && d.act != "" && p.TS-d.ts <= actHintMaxAgeS && d.ts-p.TS <= actHintMaxAgeS {
+			p.Activity = d.act
+		}
+	}
+}
+
+// fixEvent is the log entry for a stored person fix: what speed and activity it got, and how old the
+// readings they came from were, or why it got none.
+func (h *HA) fixEvent(p Point, s haState) SensorEvent {
+	src, _ := s.Attributes["source"].(string)
+	e := SensorEvent{TS: p.TS, Person: p.Source, Entity: p.Source, Kind: sensorFix, Value: p.Speed, Text: p.Activity,
+		Attrs: map[string]any{"source": src}}
+	if p.Acc != nil {
+		e.Attrs["accuracy"] = *p.Acc
+	}
+	h.hintMu.Lock()
+	defer h.hintMu.Unlock()
+	if d, ok := h.devSpeed[src]; !ok {
+		e.Attrs["speed_note"] = "no update from the device tracker yet"
+	} else if d.speed == nil {
+		e.Attrs["speed_note"] = "the device tracker reports no speed"
+	} else {
+		e.Attrs["speed_age_s"] = p.TS - d.ts
+		if p.Speed == nil {
+			e.Attrs["speed_note"] = "too old to use"
+		}
+	}
+	if d, ok := h.devAct[strings.TrimPrefix(src, "device_tracker.")]; !ok {
+		e.Attrs["activity_note"] = "no activity sensor named after " + strings.TrimPrefix(src, "device_tracker.")
+	} else {
+		e.Attrs["activity_age_s"] = p.TS - d.ts
+		e.Attrs["activity_raw"] = d.act
+		if p.Activity == "" && d.act != "" {
+			e.Attrs["activity_note"] = "too old to use"
+		} else if d.act == "" {
+			e.Attrs["activity_note"] = "unknown or unavailable"
+		}
+	}
+	return e
+}
+
 // pointFromState converts an entity state to a fix, if it carries GPS.
 func pointFromState(s haState) (Point, bool) {
 	lat, ok1 := toFloat(s.Attributes["latitude"])
@@ -340,6 +487,7 @@ func pointFromState(s haState) (Point, bool) {
 		p.Alt = &v
 	}
 	if v, ok := toFloat(s.Attributes["speed"]); ok && v >= 0 {
+		v *= haSpeedScale.Load() // stored in m/s whatever Home Assistant reports
 		p.Speed = &v
 	}
 	if v, ok := toFloat(s.Attributes["battery_level"]); ok {
@@ -501,7 +649,7 @@ func (h *HA) listen(ctx context.Context) error {
 			}
 		}
 		// Cheap prefilter: most HA traffic is unrelated sensors.
-		if !bytes.Contains(b, []byte(`"latitude"`)) {
+		if !bytes.Contains(b, []byte(`"latitude"`)) && !bytes.Contains(b, []byte(`_activity"`)) {
 			continue
 		}
 		ev.Event.Data.NewState = nil
@@ -509,6 +657,9 @@ func (h *HA) listen(ctx context.Context) error {
 			continue
 		}
 		id := ev.Event.Data.EntityID
+		if h.noteHint(id, *ev.Event.Data.NewState) && !h.isTracked(id) {
+			continue // only a speed/activity source, not something we record
+		}
 		if strings.HasPrefix(id, "zone.") {
 			go func() {
 				h.refresh(context.Background())
@@ -523,9 +674,13 @@ func (h *HA) listen(ctx context.Context) error {
 		}
 		h.ensureTracked(id)
 		if p, ok := pointFromState(*ev.Event.Data.NewState); ok {
+			h.enrich(&p, *ev.Event.Data.NewState)
 			if added, err := h.st.InsertOne(p); err != nil {
 				log.Printf("ha: insert: %v", err)
 			} else if added {
+				if strings.HasPrefix(p.Source, "person.") {
+					h.logSensor(h.fixEvent(p, *ev.Event.Data.NewState))
+				}
 				h.mu.Lock()
 				h.received++
 				h.lastPoint, h.lastPointBy = time.Now().Unix(), p.Source

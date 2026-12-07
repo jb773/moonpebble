@@ -1,11 +1,9 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
-	"strconv"
 	"time"
 )
 
@@ -50,9 +48,14 @@ func (s *Store) AddReview(r VisitReview) (int64, error) {
 	return res.LastInsertId()
 }
 
-func (s *Store) DeleteReview(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM visit_reviews WHERE id = ?`, id)
-	return err
+// DeleteReview removes a decision; found is false when there was none with that id.
+func (s *Store) DeleteReview(id int64) (found bool, err error) {
+	res, err := s.db.Exec(`DELETE FROM visit_reviews WHERE id = ?`, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 func overlap(aS, aE, bS, bE int64) int64 {
@@ -190,8 +193,7 @@ func (s *Server) handleReview(w http.ResponseWriter, r *http.Request) {
 		Start int64 `json:"start"`
 		End   int64 `json:"end"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		httpErr(w, 400, err)
+	if !decodeJSON(w, r, &in, 0) {
 		return
 	}
 	if in.Status != "confirmed" && in.Status != "declined" && in.Status != "merged" {
@@ -208,11 +210,14 @@ func (s *Server) handleReview(w http.ResponseWriter, r *http.Request) {
 			End   int64 `json:"end"`
 		}{in.Start, in.End})
 	}
-	var ids []int64
+	ids := []int64{}
 	for _, it := range in.Items {
 		if it.End <= it.Start {
-			continue
+			httpErr(w, 400, fmt.Errorf("each visit needs an end after its start"))
+			return
 		}
+	}
+	for _, it := range in.Items {
 		id, err := s.st.AddReview(VisitReview{UserID: in.User, Start: it.Start, End: it.End, Status: in.Status})
 		if err != nil {
 			httpErr(w, 500, err)
@@ -225,12 +230,19 @@ func (s *Server) handleReview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteReview(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		httpErr(w, 400, err)
+	id, ok := pathID(w, r, "")
+	if !ok {
 		return
 	}
-	s.st.DeleteReview(id)
+	found, err := s.st.DeleteReview(id)
+	if err != nil {
+		httpErr(w, 500, err)
+		return
+	}
+	if !found {
+		httpErr(w, 404, fmt.Errorf("no such decision"))
+		return
+	}
 	s.changed()
 	writeJSON(w, map[string]bool{"ok": true})
 }

@@ -50,5 +50,8 @@ two points less than a second apart and within 30 m of each other count as one, 
 recording wins. Nothing is deleted, so removing an import later never leaves a hole. Different
 people at the same spot are never merged.
 
-Everything streams, so multi-GB Takeouts are fine. Points already stored (same source
-and second) are skipped, so importing again is safe.
+Everything streams, so multi-GB Takeouts are fine. **Importing the same file again is safe:** a position
+is skipped when the person already has a fix at the same second from any of their sources and
+within 30 m of it. The import history then shows the new row as *0 points, N already there*, and
+nothing is stored twice. A file with no positions in it fails with *no positions found in this file*,
+without a Retry button, since trying again cannot help.

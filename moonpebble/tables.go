@@ -17,13 +17,13 @@ import (
 func (s *Store) PointsPage(sources []string, from, to int64, limit, offset int) ([]Point, int, error) {
 	cq, cargs := sourceFilter(`SELECT COUNT(*) FROM points WHERE ts >= ? AND ts < ?`, []any{from, to}, sources)
 	var total int
-	if err := s.db.QueryRow(cq, cargs...).Scan(&total); err != nil {
+	if err := s.rdb.QueryRow(cq, cargs...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	q, args := sourceFilter(`SELECT id, source, ts, lat, lon, alt, acc, speed, batt FROM points WHERE ts >= ? AND ts < ?`, []any{from, to}, sources)
 	q += ` ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.rdb.Query(q, args...)
 	if err != nil {
 		return nil, 0, err
 	}

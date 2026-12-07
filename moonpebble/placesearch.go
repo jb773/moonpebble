@@ -59,6 +59,9 @@ func (s *Server) placeIndex(u User) []PlaceHit {
 		groups := map[string]*PlaceHit{}
 		cities := map[string]*PlaceHit{}
 		countries := map[string]*PlaceHit{}
+		// cont: the stay is the one before carrying on past midnight (days are cut there, so one night away
+		// arrives as two entries). It is one visit, as on the place page.
+		cont := false
 		bump := func(m map[string]*PlaceHit, key string, mk func() PlaceHit, e Entry) {
 			h := m[key]
 			if h == nil {
@@ -66,31 +69,39 @@ func (s *Server) placeIndex(u User) []PlaceHit {
 				h = &n
 				m[key] = h
 			}
-			h.Visits++
+			if !cont {
+				h.Visits++
+			}
 			h.DurationS += e.End - e.Start
 			if e.End > h.Last {
 				h.Last = e.End
 			}
 		}
-		for _, day := range s.dataDays(u, from, to, loc) {
+		var prevEnd int64 = -1
+		prevName := ""
+		for _, day := range s.stayDays(u, from, to, loc) {
 			d := cachedUserDay(s.st, u, day, loc, s.cfg.Timeline, zones)
 			for _, e := range d.Entries {
 				if e.Kind != "stay" {
+					prevEnd = -1
 					continue
 				}
 				name, kind := placeName(e)
-				if a, _ := s.geo.Cached(e.Lat, e.Lon); a != nil {
+				a, _ := s.geo.Cached(e.Lat, e.Lon)
+				if a != nil && kind == "unknown" {
 					// A stop with no name of its own is known by its address, as on the stats page.
-					if kind == "unknown" {
-						name, kind = a.Label, "address"
-					}
-					if a.City != "" {
-						bump(cities, a.City, func() PlaceHit {
-							return PlaceHit{Kind: "t", Name: a.City, Sub: a.Country, Lat: e.Lat, Lon: e.Lon}
+					name, kind = a.Label, "address"
+				}
+				cont = e.Start == day.Unix() && prevEnd == e.Start && prevName == name
+				prevEnd, prevName = e.End, name
+				if a != nil {
+					if c := a.City; c != "" {
+						bump(cities, c, func() PlaceHit {
+							return PlaceHit{Kind: "t", Name: c, Sub: a.Country, Lat: e.Lat, Lon: e.Lon}
 						}, e)
 					}
-					if a.Country != "" {
-						bump(countries, a.Country, func() PlaceHit { return PlaceHit{Kind: "c", Name: a.Country, Lat: e.Lat, Lon: e.Lon} }, e)
+					if c := a.Country; c != "" {
+						bump(countries, c, func() PlaceHit { return PlaceHit{Kind: "c", Name: c, Lat: e.Lat, Lon: e.Lon} }, e)
 					}
 				}
 				if name == "Unknown place" || kind == "unknown" && name == "" {

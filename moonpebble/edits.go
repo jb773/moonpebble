@@ -65,6 +65,34 @@ func (s *Store) recordEdit(tx *sql.Tx, kind, summary string, rows []pointRow) (i
 	return res.LastInsertId()
 }
 
+// idChunk is how many ids go into one "id IN (...)": far below SQLite's limit of 32766 variables.
+const idChunk = 500
+
+// pointsByID reads the rows with these ids (those that exist), any number of them.
+func (s *Store) pointsByID(ids []int64) ([]pointRow, error) {
+	var out []pointRow
+	seen := make(map[int64]bool, len(ids))
+	for i := 0; i < len(ids); i += idChunk {
+		part := ids[i:min(i+idChunk, len(ids))]
+		args := make([]any, 0, len(part))
+		for _, id := range part {
+			if !seen[id] {
+				seen[id] = true
+				args = append(args, id)
+			}
+		}
+		if len(args) == 0 {
+			continue
+		}
+		rows, err := s.pointRows(`id IN (?`+strings.Repeat(",?", len(args)-1)+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rows...)
+	}
+	return out, nil
+}
+
 // DeletePoints removes rows (already selected) and records them for undo.
 func (s *Store) DeletePoints(rows []pointRow, summary string) (int64, error) {
 	if len(rows) == 0 {
@@ -79,11 +107,16 @@ func (s *Store) DeletePoints(rows []pointRow, summary string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	stmt, _ := tx.Prepare(`DELETE FROM points WHERE id = ?`)
-	for _, p := range rows {
-		stmt.Exec(p.ID)
+	stmt, err := tx.Prepare(`DELETE FROM points WHERE id = ?`)
+	if err != nil {
+		return 0, err
 	}
-	stmt.Close()
+	defer stmt.Close()
+	for _, p := range rows {
+		if _, err := stmt.Exec(p.ID); err != nil {
+			return 0, err
+		}
+	}
 	return id, tx.Commit()
 }
 
@@ -137,15 +170,39 @@ func (s *Store) UndoEdit(id int64) error {
 		return err
 	}
 	defer tx.Rollback()
+	// SQLite hands the id of a deleted newest point to the next one stored (live recording keeps storing), so
+	// a row is found by what it is, its source and second, never by its old id alone.
 	for _, p := range rows {
 		if kind == "move" {
-			tx.Exec(`UPDATE points SET lat = ?, lon = ? WHERE id = ?`, p.Lat, p.Lon, p.ID)
+			// Only the very point that was moved: same id, source and time. If it is gone, so be it.
+			if _, err := tx.Exec(`UPDATE points SET lat = ?, lon = ? WHERE id = ? AND source = ? AND ts = ?`, p.Lat, p.Lon, p.ID, p.Source, p.TS); err != nil {
+				return err
+			}
 			continue
 		}
-		tx.Exec(`INSERT OR IGNORE INTO points (id, source, ts, lat, lon, alt, acc, speed, batt, activity) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-			p.ID, p.Source, p.TS, p.Lat, p.Lon, p.Alt, p.Acc, p.Speed, p.Batt, nullStr(p.Activity))
+		var have int64
+		switch err := tx.QueryRow(`SELECT id FROM points WHERE source = ? AND ts = ?`, p.Source, p.TS).Scan(&have); {
+		case err == nil:
+			continue // that fix is there already (re-imported meanwhile): nothing to restore
+		case err != sql.ErrNoRows:
+			return err
+		}
+		var taken int
+		if tx.QueryRow(`SELECT 1 FROM points WHERE id = ?`, p.ID).Scan(&taken) == nil {
+			// Its id now belongs to a newer point: restore it under a new id.
+			_, err = tx.Exec(`INSERT INTO points (source, ts, lat, lon, alt, acc, speed, batt, activity) VALUES (?,?,?,?,?,?,?,?,?)`,
+				p.Source, p.TS, p.Lat, p.Lon, p.Alt, p.Acc, p.Speed, p.Batt, nullStr(p.Activity))
+		} else {
+			_, err = tx.Exec(`INSERT INTO points (id, source, ts, lat, lon, alt, acc, speed, batt, activity) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+				p.ID, p.Source, p.TS, p.Lat, p.Lon, p.Alt, p.Acc, p.Speed, p.Batt, nullStr(p.Activity))
+		}
+		if err != nil {
+			return err // nothing is committed, and the edit record stays for another try
+		}
 	}
-	tx.Exec(`DELETE FROM point_edits WHERE id = ?`, id)
+	if _, err := tx.Exec(`DELETE FROM point_edits WHERE id = ?`, id); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -158,8 +215,7 @@ func (s *Server) handleDeletePoints(w http.ResponseWriter, r *http.Request) {
 		From int64   `json:"from"`
 		To   int64   `json:"to"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		httpErr(w, 400, err)
+	if !decodeJSON(w, r, &in, maxJSONBodyLarge) {
 		return
 	}
 	var rows []pointRow
@@ -167,17 +223,12 @@ func (s *Server) handleDeletePoints(w http.ResponseWriter, r *http.Request) {
 	var summary string
 	switch {
 	case len(in.IDs) > 0:
-		ph := strings.Repeat(",?", len(in.IDs))[1:]
-		args := make([]any, len(in.IDs))
-		for i, id := range in.IDs {
-			args[i] = id
-		}
-		rows, err = s.st.pointRows(`id IN (`+ph+`)`, args...)
-		summary = fmt.Sprintf("Deleted %d %s", len(in.IDs), plural(len(in.IDs), "point", "points"))
+		rows, err = s.st.pointsByID(in.IDs)
+		summary = fmt.Sprintf("Deleted %d %s", len(rows), plural(len(rows), "point", "points"))
 	case in.User != 0 && in.To > in.From:
 		u, uerr := s.st.User(in.User)
 		if uerr != nil {
-			httpErr(w, 400, uerr)
+			httpErr(w, 400, fmt.Errorf("no such person"))
 			return
 		}
 		q, args := sourceFilter(`ts >= ? AND ts <= ?`, []any{in.From, in.To}, u.AllSources())
@@ -206,7 +257,7 @@ func (s *Server) handleMovePoint(w http.ResponseWriter, r *http.Request) {
 		Lat float64 `json:"lat"`
 		Lon float64 `json:"lon"`
 	}
-	if err != nil || json.NewDecoder(r.Body).Decode(&in) != nil || in.Lat < -90 || in.Lat > 90 || in.Lon < -180 || in.Lon > 180 {
+	if err != nil || json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody)).Decode(&in) != nil || !validLatLon(in.Lat, in.Lon) {
 		httpErr(w, 400, fmt.Errorf("lat and lon required"))
 		return
 	}
@@ -234,13 +285,16 @@ func (s *Server) handleEdits(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUndo(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		httpErr(w, 400, err)
+	id, ok := pathID(w, r, "")
+	if !ok {
 		return
 	}
 	if err := s.st.UndoEdit(id); err != nil {
-		httpErr(w, 400, err)
+		if err.Error() == "no such edit" {
+			httpErr(w, 404, err)
+		} else {
+			httpErr(w, 500, err)
+		}
 		return
 	}
 	s.changed()

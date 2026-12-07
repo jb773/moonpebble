@@ -1,12 +1,9 @@
 package main
 
 import (
-	"database/sql"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -29,6 +26,8 @@ type User struct {
 
 var userColors = []string{"#6366f1", "#ec4899", "#14b8a6", "#f59e0b", "#8b5cf6", "#ef4444", "#22c55e", "#0ea5e9"}
 
+// Users is every person with their sources, without point counts (cheap: the users tables only).
+// UsersWithCounts adds how many points each has, for the People page.
 func (s *Store) Users() ([]User, error) {
 	rows, err := s.db.Query(`SELECT id, name, COALESCE(person, ''), COALESCE(ha_user_id, ''), color FROM users ORDER BY id`)
 	if err != nil {
@@ -56,6 +55,24 @@ func (s *Store) Users() ([]User, error) {
 		extra[id] = append(extra[id], src)
 	}
 	srcRows.Close()
+	for i := range out {
+		out[i].Sources = extra[out[i].ID]
+		if out[i].Sources == nil {
+			out[i].Sources = []string{}
+		}
+	}
+	if out == nil {
+		out = []User{}
+	}
+	return out, nil
+}
+
+// UsersWithCounts is Users with each person's point count and latest fix (from the remembered Sources()).
+func (s *Store) UsersWithCounts() ([]User, error) {
+	out, err := s.Users()
+	if err != nil {
+		return nil, err
+	}
 	stats := map[string][2]int64{}
 	if infos, err := s.Sources(); err == nil {
 		for _, si := range infos {
@@ -63,17 +80,10 @@ func (s *Store) Users() ([]User, error) {
 		}
 	}
 	for i := range out {
-		out[i].Sources = extra[out[i].ID]
-		if out[i].Sources == nil {
-			out[i].Sources = []string{}
-		}
 		for _, src := range out[i].AllSources() {
 			out[i].Points += stats[src][0]
 			out[i].Last = max(out[i].Last, stats[src][1])
 		}
-	}
-	if out == nil {
-		out = []User{}
 	}
 	return out, nil
 }
@@ -87,29 +97,42 @@ func (u User) AllSources() []string {
 	return append(out, u.Sources...)
 }
 
+// User is one person by id (primary-key lookups, no point counts); sql.ErrNoRows when there is none.
 func (s *Store) User(id int64) (*User, error) {
-	all, err := s.Users()
+	u := User{ID: id}
+	if err := s.db.QueryRow(`SELECT name, COALESCE(person, ''), COALESCE(ha_user_id, ''), color FROM users WHERE id = ?`, id).
+		Scan(&u.Name, &u.Person, &u.HAUserID, &u.Color); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(`SELECT source FROM user_sources WHERE user_id = ? ORDER BY source`, id)
 	if err != nil {
 		return nil, err
 	}
-	for _, u := range all {
-		if u.ID == id {
-			return &u, nil
+	defer rows.Close()
+	u.Sources = []string{}
+	for rows.Next() {
+		var src string
+		if err := rows.Scan(&src); err != nil {
+			return nil, err
 		}
+		u.Sources = append(u.Sources, src)
 	}
-	return nil, sql.ErrNoRows
+	return &u, rows.Err()
 }
 
+// UserForSource is the person a source belongs to, or nil.
 func (s *Store) UserForSource(src string) *User {
-	all, _ := s.Users()
-	for _, u := range all {
-		for _, x := range u.AllSources() {
-			if x == src {
-				return &u
-			}
+	var id int64
+	if err := s.db.QueryRow(`SELECT user_id FROM user_sources WHERE source = ?`, src).Scan(&id); err != nil {
+		if err := s.db.QueryRow(`SELECT id FROM users WHERE person = ?`, src).Scan(&id); err != nil {
+			return nil
 		}
 	}
-	return nil
+	u, err := s.User(id)
+	if err != nil {
+		return nil
+	}
+	return u
 }
 
 func (s *Store) CreateUser(name, person, color string) (int64, error) {
@@ -163,10 +186,38 @@ func (s *Store) UpdateUser(id int64, name, person, color string, sources []strin
 	return tx.Commit()
 }
 
-func (s *Store) DeleteUser(id int64) error {
-	s.db.Exec(`DELETE FROM user_sources WHERE user_id = ?`, id)
-	_, err := s.db.Exec(`DELETE FROM users WHERE id = ?`, id)
-	return err
+// DeleteUser removes a person and everything that hangs on their id (their decisions, mode fixes, notes,
+// trips, dismissed suggestions, which sources are theirs), in one transaction: SQLite hands a freed id to the
+// next person created, who must not inherit any of it. Points stay; their sources become unassigned.
+// found is false when there was no such person.
+func (s *Store) DeleteUser(id int64) (found bool, err error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM users WHERE id = ?`, id)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+	for _, q := range []string{
+		`DELETE FROM user_sources WHERE user_id = ?`,
+		`DELETE FROM visit_reviews WHERE user_id = ?`,
+		`DELETE FROM mode_overrides WHERE user_id = ?`,
+		`DELETE FROM trips WHERE user_id = ?`,
+		`DELETE FROM notes WHERE user_id = ? AND kind IN ('visit', 'day')`,
+	} {
+		if _, err := tx.Exec(q, id); err != nil {
+			return false, err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM settings WHERE key = ?`, fmt.Sprintf("trip_dismissed_%d", id)); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 func (s *Store) AssignSource(userID int64, src string) error {
@@ -232,12 +283,9 @@ func (s *Server) viewer(r *http.Request) Viewer {
 	} else {
 		v.IsAdmin = s.ha.IsAdmin(v.HAUserID)
 	}
-	if us, err := s.st.Users(); err == nil && v.HAUserID != "" {
-		for _, u := range us {
-			if u.HAUserID == v.HAUserID {
-				v.UserID = u.ID
-			}
-		}
+	if v.HAUserID != "" {
+		// The last one, as before, when two people somehow share an HA user.
+		s.st.db.QueryRow(`SELECT id FROM users WHERE ha_user_id = ? ORDER BY id DESC LIMIT 1`, v.HAUserID).Scan(&v.UserID)
 	}
 	return v
 }
@@ -246,11 +294,11 @@ func (s *Server) viewer(r *http.Request) Viewer {
 // nil means everything.
 func (s *Server) sources(r *http.Request) []string {
 	q := r.URL.Query()
-	if id, err := strconv.ParseInt(q.Get("user"), 10, 64); err == nil {
-		if u, err := s.st.User(id); err == nil {
-			return u.AllSources()
-		}
-		return []string{}
+	if u := s.requestUser(r); u != nil {
+		return u.AllSources()
+	}
+	if q.Get("user") != "" {
+		return []string{} // a person that does not resolve (guard has normally answered 400/404 already)
 	}
 	if src := q.Get("source"); src != "" {
 		return []string{src}
@@ -265,7 +313,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
-	us, err := s.st.Users()
+	us, err := s.st.UsersWithCounts()
 	if err != nil {
 		httpErr(w, 500, err)
 		return
@@ -328,7 +376,10 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in userIn
-	if json.NewDecoder(r.Body).Decode(&in) != nil || strings.TrimSpace(in.Name) == "" {
+	if !decodeJSON(w, r, &in, 0) {
+		return
+	}
+	if strings.TrimSpace(in.Name) == "" {
 		httpErr(w, 400, fmt.Errorf("name required"))
 		return
 	}
@@ -338,11 +389,15 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(in.Sources) > 0 {
-		u, _ := s.st.User(id)
-		s.st.UpdateUser(id, u.Name, u.Person, u.Color, in.Sources)
+		if u, err := s.st.User(id); err == nil {
+			if err := s.st.UpdateUser(id, u.Name, u.Person, u.Color, in.Sources); err != nil {
+				httpErr(w, 400, err)
+				return
+			}
+		}
 	}
 	s.syncHAUsers()
-	s.rep.HistoryChanged()
+	s.changed()
 	writeJSON(w, map[string]int64{"id": id})
 }
 
@@ -350,10 +405,20 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	id, ok := pathID(w, r, "")
+	if !ok {
+		return
+	}
 	var in userIn
-	if err != nil || json.NewDecoder(r.Body).Decode(&in) != nil || strings.TrimSpace(in.Name) == "" {
+	if !decodeJSON(w, r, &in, 0) {
+		return
+	}
+	if strings.TrimSpace(in.Name) == "" {
 		httpErr(w, 400, fmt.Errorf("name required"))
+		return
+	}
+	if _, err := s.st.User(id); err != nil {
+		httpErr(w, 404, fmt.Errorf("no such person"))
 		return
 	}
 	if in.Color == "" {
@@ -364,7 +429,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.syncHAUsers()
-	s.rep.HistoryChanged()
+	s.changed()
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
@@ -372,16 +437,20 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdmin(w, r) {
 		return
 	}
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		httpErr(w, 400, err)
+	id, ok := pathID(w, r, "")
+	if !ok {
 		return
 	}
-	if err := s.st.DeleteUser(id); err != nil {
+	found, err := s.st.DeleteUser(id)
+	if err != nil {
 		httpErr(w, 500, err)
 		return
 	}
-	s.rep.Kick()
+	if !found {
+		httpErr(w, 404, fmt.Errorf("no such person"))
+		return
+	}
+	s.changed()
 	writeJSON(w, map[string]bool{"ok": true})
 }
 

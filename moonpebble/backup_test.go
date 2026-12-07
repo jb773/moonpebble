@@ -128,7 +128,7 @@ func TestBackupRoundTrip(t *testing.T) {
 	if res.Points != int64(n) || res.Format != "backup" {
 		t.Fatalf("restored %+v, want %d points", res.ImportResult, n)
 	}
-	us, _ := st2.Users()
+	us, _ := st2.UsersWithCounts()
 	if len(us) != 1 || us[0].Name != "Sam" || us[0].Person != "person.test" || us[0].Color != "#ff0000" {
 		t.Fatalf("users: %+v", us)
 	}
@@ -147,7 +147,7 @@ func TestBackupRoundTrip(t *testing.T) {
 	if err != nil || again.Points != 0 {
 		t.Fatalf("second restore: %+v %v", again, err)
 	}
-	if us, _ := st2.Users(); len(us) != 1 {
+	if us, _ := st2.UsersWithCounts(); len(us) != 1 {
 		t.Fatalf("restore duplicated people: %+v", us)
 	}
 }
