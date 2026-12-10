@@ -70,7 +70,7 @@ type firedEvent struct {
 }
 
 func newPhase2Reporter(f *phase2Fixture) (*Reporter, *fakePub, *[]firedEvent) {
-	pub := &fakePub{kind: "mqtt", states: map[string]string{}, attrs: map[string]map[string]any{}}
+	pub := &fakePub{kind: "integration", states: map[string]string{}, attrs: map[string]map[string]any{}}
 	fired := &[]firedEvent{}
 	cfg := &Config{Timeline: defaultTimeline, PublishSensors: true}
 	r := &Reporter{st: f.st, cfg: cfg, pub: pub, kick: make(chan struct{}, 1),
@@ -352,30 +352,32 @@ func TestVehicleLeftAcrossMidnightAndDays(t *testing.T) {
 	}
 }
 
-func TestMQTTDeviceTrackerDiscovery(t *testing.T) {
+func TestDeviceTrackerForIntegration(t *testing.T) {
 	v := Vehicle{ID: 4, Name: "Highlander", Slug: "highlander"}
-	e := vehicleEntities(v, "km")["v4_tracker"]
-	cfg := discoveryConfig(e)
-	if cfg["source_type"] != "gps" || cfg["json_attributes_topic"] != "moonpebble/v4_tracker/attributes" {
-		t.Errorf("tracker discovery: %v", cfg)
+	defs := vehicleEntities(v, "km")
+	p := newIntegrationPublisher(nil, nil)
+	attrs := map[string]any{"latitude": 52.5, "longitude": 13.4, "gps_accuracy": 25, "source_type": "gps"}
+	p.Publish(defs["v4_tracker"], "home", attrs)
+	p.Publish(defs["v4_status"], "parked", nil)
+	p.Publish(defs["v4_distance_today"], "0.00", map[string]any{"last_reset": "2026-01-01T00:00:00Z"})
+	_, ents := p.snapshot()
+	by := map[string]integEntity{}
+	for _, e := range ents {
+		by[e.Key] = e
 	}
-	if _, has := cfg["state_topic"]; has {
-		t.Errorf("a tracker has no state topic: %v", cfg)
+	tr := by["v4_tracker"]
+	if tr.Component != "device_tracker" || tr.ObjectID != "moonpebble_vehicle_highlander" || tr.Attrs["latitude"] != 52.5 || tr.Attrs["source_type"] != "gps" {
+		t.Errorf("tracker: %+v", tr)
 	}
-	if cfg["unique_id"] != "moonpebble_v4_tracker" || cfg["default_entity_id"] != "device_tracker.moonpebble_vehicle_highlander" {
-		t.Errorf("ids: %v", cfg)
+	if tr.DeviceName != "Moonpebble Highlander" || tr.ViaDevice != "moonpebble" || tr.Precision != nil {
+		t.Errorf("device: %+v", tr)
 	}
-	dev := cfg["device"].(map[string]any)
-	if dev["name"] != "Moonpebble Highlander" || dev["via_device"] != "moonpebble" {
-		t.Errorf("device: %v", dev)
-	}
-	// A sensor of the same device still has its state topic.
-	if s := discoveryConfig(vehicleEntities(v, "km")["v4_status"]); s["state_topic"] != "moonpebble/v4_status/state" || s["source_type"] != nil {
-		t.Errorf("status discovery: %v", s)
+	if s := by["v4_status"]; s.Component != "sensor" || s.State != "parked" {
+		t.Errorf("status: %+v", s)
 	}
 	// The distances are totals that start again, like the person's.
-	if d := discoveryConfig(vehicleEntities(v, "km")["v4_distance_today"]); d["last_reset_value_template"] == nil || d["state_class"] != "total" {
-		t.Errorf("distance today discovery: %v", d)
+	if d := by["v4_distance_today"]; !d.LastReset || d.StateClass != "total" {
+		t.Errorf("distance today: %+v", d)
 	}
 }
 

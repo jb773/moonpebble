@@ -106,6 +106,8 @@ func newServer(cfg *Config, st *Store, ha *HA, geo *Geocoder) *Server {
 	s.mux.HandleFunc("GET /api/groups", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.st.GroupNames()) })
 	s.mux.HandleFunc("GET /api/ha/preview", s.handleHAPreview)
 	s.mux.HandleFunc("POST /api/ha/dashboard", s.handleHADashboard)
+	s.mux.HandleFunc("GET /api/integration/entities", s.handleIntegrationEntities)
+	s.mux.HandleFunc("POST /api/integration/press/{key}", s.handleIntegrationPress)
 	s.mux.HandleFunc("GET /api/me", s.handleMe)
 	s.mux.HandleFunc("GET /api/users", s.handleUsers)
 	s.mux.HandleFunc("POST /api/users", s.handleCreateUser)
@@ -235,6 +237,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		"distance_unit":    s.cfg.DistanceUnit,
 		"entities":         s.rep.Mode(),
 		"cards":            cardStatus(),
+		"integration":      integrationStatus(),
 	})
 }
 

@@ -1,0 +1,19 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Moonpebble",
+        "description": "Where can Home Assistant reach Moonpebble? When Moonpebble runs as an add-on, the address is shown on the add-on's Info page (usually http://local-moonpebble:3581 or http://<id>-moonpebble:3581).",
+        "data": {
+          "url": "Moonpebble address"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach Moonpebble at that address."
+    },
+    "abort": {
+      "already_configured": "Moonpebble is already set up."
+    }
+  }
+}

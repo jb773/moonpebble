@@ -57,7 +57,7 @@ function paint(pop, d) {
   const up = d.status === "connected", off = d.status === "disabled"
   const admin = S.me?.is_admin
   const badge = off ? ["Not configured", ""] : up ? ["Connected", "status-badge--ok"] : ["Disconnected", "status-badge--warn"]
-  const mode = { mqtt: "MQTT discovery", rest: "REST sensors", off: "Off" }[d.entities] || d.entities
+  const mode = { integration: "Moonpebble integration", rest: "REST sensors", off: "Off" }[d.entities] || d.entities
   const ents = d.tracked || [], zones = d.zones || []
   const live = (ts) => ts && d.now - ts < 900
   pop.innerHTML = `

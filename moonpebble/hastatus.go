@@ -72,6 +72,7 @@ func (s *Server) handleHAStatus(w http.ResponseWriter, r *http.Request) {
 	out["zones"] = s.haZones()
 	out["publish"] = s.cfg.PublishSensors
 	out["cards"] = cardStatus()
+	out["integration"] = integrationStatus()
 	writeJSON(w, out)
 }
 

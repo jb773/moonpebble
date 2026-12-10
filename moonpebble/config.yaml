@@ -1,5 +1,5 @@
 name: Moonpebble
-version: "0.6.0"
+version: "0.6.1"
 slug: moonpebble
 description: Lightweight location history for Home Assistant. Map, timeline, places, and imports from Google, GPX, OwnTracks and more.
 url: https://github.com/jb773/moonpebble
@@ -21,13 +21,10 @@ panel_title: Location
 homeassistant_api: true
 # /share/moonpebble is a watched import folder (reachable over Samba).
 # The HA config folder is mapped only to drop the dashboard cards into
-# www/moonpebble/.
+# www/moonpebble/ and the Moonpebble integration into custom_components/.
 map:
   - share:rw
   - homeassistant_config:rw
-# Uses the Mosquitto add-on, when installed, for MQTT-discovery entities.
-services:
-  - mqtt:want
 watchdog: http://[HOST]:[PORT:3581]/healthz
 # Direct LAN access is off by default; set a host port in the add-on's
 # Network section to open it (no login there, so only on a trusted LAN).

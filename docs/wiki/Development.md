@@ -17,7 +17,7 @@ Layout:
 | `geocode.go` | Photon and Nominatim, cache, search |
 | `timeline.go` | stay and trip detection |
 | `ha.go` | websocket, zones, admins, backfill |
-| `status.go`, `publish.go` | people's status; MQTT/REST entities and events |
+| `status.go`, `publish.go` | people's status; entity publisher, events |
 | `cards.go`, `web/ha/` | dashboard cards and their installer |
 | `tools/tzgrid/` (repo root) | builds `moonpebble/tzgrid.bin`, the time zone grid: `npm install && node make.mjs`; `node check.mjs` compares it with the source data |
 | `tools/web-tests/` (repo root) | tests for the page's formatting code: `node --test tools/web-tests/*.test.mjs` |

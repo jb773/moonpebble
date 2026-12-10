@@ -304,7 +304,7 @@ async function homeAssistant(body) {
   body.innerHTML = `<div class="settings-grid">
   ${section("house", "Home Assistant", `
     <p class="row-tight"><span class="status-badge ${up ? "status-badge--ok" : off ? "" : "status-badge--warn"}">${up ? "Connected" : off ? "Not configured" : "Disconnected"}</span>
-      <span class="muted text-sm">${off ? "To connect, run Moonpebble as the Home Assistant add-on, or, standalone (Docker), set <code>HA_URL</code> and <code>HA_TOKEN</code> (a long-lived access token) and restart it." : `Recording ${(st.tracked || []).length} ${(st.tracked || []).length === 1 ? "person" : "people"} · sensors via ${esc({ mqtt: "MQTT", rest: "REST", off: "nothing" }[st.entities] || st.entities)}`}</span></p>
+      <span class="muted text-sm">${off ? "To connect, run Moonpebble as the Home Assistant add-on, or, standalone (Docker), set <code>HA_URL</code> and <code>HA_TOKEN</code> (a long-lived access token) and restart it." : `Recording ${(st.tracked || []).length} ${(st.tracked || []).length === 1 ? "person" : "people"} · sensors via ${esc({ integration: "the Moonpebble integration", rest: "REST", off: "nothing" }[st.entities] || st.entities)}`}</span></p>
     ${off ? "" : `<div class="row-tight"><label class="row-tight">Import the last <input class="input input-sm" type="number" id="bf-days" min="1" max="3650" value="10" style="width:5rem"> days of history</label>
       <button class="btn btn-sm" id="bf-go" ${dis}>${icon("history", "w-4")} Import</button></div><p class="muted text-sm" id="bf-result"></p>`}`)}
   ${section("panel-left", "In the sidebar", `

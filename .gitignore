@@ -34,3 +34,6 @@ docs/screenshots/*.webp
 *.sqlite-shm
 # Add-on options file (can hold personal settings)
 options.json
+
+# Notes for the local AI agent (kept out of the repo)
+/AGENTS.md

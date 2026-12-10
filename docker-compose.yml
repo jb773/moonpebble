@@ -10,9 +10,12 @@ services:
       - "3581:3581"
     volumes:
       - ./data:/data
+      # - /path/to/homeassistant/config:/ha-config   # lets Moonpebble install its Home Assistant integration
     environment:
       HA_URL: http://homeassistant.local:8123
       HA_TOKEN: ${HA_TOKEN}
+      # HA_CONFIG_DIR: /ha-config
+      # MOONPEBBLE_URL: http://192.168.1.20:3581     # how Home Assistant reaches Moonpebble (for the automatic setup)
       # TRACKED_ENTITIES: person.me,person.partner   # default: every person.*
       # PUBLISH_SENSORS: "true"
       # TZ: Europe/Berlin                             # default: HA's time zone

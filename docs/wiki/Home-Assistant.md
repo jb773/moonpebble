@@ -31,15 +31,30 @@ Inputs from Home Assistant:
 
 ### Entities
 
-With the **Mosquitto broker** add-on installed, Moonpebble finds it through the
-Supervisor (or `MQTT_URL` standalone). It then publishes **MQTT-discovery entities**:
+Moonpebble has its own **Home Assistant integration** (no MQTT broker needed). It gives you:
 
 - One **device per person** ("Moonpebble Ana") plus a **Moonpebble hub** device.
 - Unique ids, so you can rename the entities, assign them to areas and use them in the
   energy-style long-term statistics.
 
-Without MQTT, the same entity ids are set as plain REST states. Those have no device, and
-after an HA restart they come back on the next update, within 5 minutes.
+**As an add-on** you do nothing: Moonpebble copies the integration into `custom_components/moonpebble/` in
+Home Assistant's config folder and, once Home Assistant has loaded it, adds it under *Settings → Devices &
+services*. The first time, **restart Home Assistant once** (the status under *Settings → Home Assistant* says
+so). After a Moonpebble update that changes the integration, restart again.
+
+**Standalone (Docker):** mount Home Assistant's config folder into the container and set `HA_CONFIG_DIR` to it
+(see `docker-compose.yml`), or copy `custom_components/moonpebble` from the repository (`moonpebble/web/ha/`) into
+your config folder by hand. Restart Home Assistant, then add **Moonpebble** under *Settings → Devices &
+services* and enter the address Home Assistant can reach Moonpebble on, for example `http://192.168.1.20:3581`.
+(With `MOONPEBBLE_URL` set, Moonpebble adds it for you.) Port 3581 must be reachable from Home Assistant.
+
+The integration asks Moonpebble for its entities (a long poll, so changes arrive within a moment). If Moonpebble is
+down the entities show as unavailable. Without the integration installed, the same entity ids are set as plain
+REST states: those have no device, and after an HA restart they come back on the next update, within 5 minutes.
+
+**Coming from the MQTT version?** Nothing to do: on first start the integration takes over the old entities
+(same ids, names, areas and history), clears the old MQTT discovery messages, and removes the empty MQTT devices.
+You can then remove the Mosquitto broker if nothing else uses it.
 
 | Entity | |
 |---|---|
@@ -54,7 +69,7 @@ after an HA restart they come back on the next update, within 5 minutes.
 | `sensor.moonpebble_<p>_last_seen` | last location fix |
 | `sensor.moonpebble_<p>_timeline` | today's visits and route, plus the last 7 days' totals, for the cards (diagnostic) |
 | `sensor.moonpebble_points`, `_people`, `_places`, `_last_import`, `_geocoder_queue` | hub diagnostics |
-| `button.moonpebble_import_history`, `button.moonpebble_refresh` | pull 10 days of recorder history; recompute now (MQTT only) |
+| `button.moonpebble_import_history`, `button.moonpebble_refresh` | pull 10 days of recorder history; recompute now (needs the integration) |
 
 `<p>` is the HA person's id (`person.ana` → `ana`), or the name for people not linked to
 HA. Values update within 30 seconds of a new fix, and every 5 minutes otherwise.
@@ -71,7 +86,7 @@ recorder:
 
 ### Vehicles
 
-Each [vehicle](Vehicles.md) gets a **device** of its own ("Moonpebble Highlander") with MQTT discovery. Switch it
+Each [vehicle](Vehicles.md) gets a **device** of its own ("Moonpebble Highlander") through the integration. Switch it
 off per vehicle in *Settings → Vehicles → In Home Assistant*, and its entities are removed from Home
 Assistant (archiving or deleting the vehicle does the same). The object ids use the vehicle's name when it was
 created, so renaming it later does not change them.
@@ -85,8 +100,8 @@ created, so renaming it later does not change them.
 | `sensor.moonpebble_vehicle_<v>_last_used` | when it last arrived somewhere (timestamp) |
 
 Every one of them carries `vehicle_id` and `metric`, which is how the cards find them under any name.
-With MQTT the tracker is a real device tracker; **without MQTT** it is written as a plain state and HA keeps
-it only until the next restart, like the rest of the REST entities, so it may not appear in HA's zones.
+With the integration the tracker is a real device tracker; **without it** it is written as a plain state and HA
+keeps it only until the next restart, like the rest of the REST entities, so it may not appear in HA's zones.
 A vehicle only has a position once one of its journeys has been seen (Moonpebble looks back up to 60 days).
 
 ### Events

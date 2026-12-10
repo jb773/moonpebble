@@ -2,25 +2,20 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
-	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
 
 // Entities Moonpebble gives back to Home Assistant.
 //
-// With an MQTT broker (the Mosquitto add-on is found automatically) they are
-// real MQTT-discovery entities: one device per person plus a Moonpebble hub
-// device, unique ids, editable in the UI, a button to pull recorder history.
-// Without MQTT they are plain states set over the REST API (no devices, and
+// With the Moonpebble integration installed in Home Assistant (integration.go)
+// they are real entities: one device per person plus a Moonpebble hub device,
+// unique ids, editable in the UI, a button to pull recorder history.
+// Without it they are plain states set over the REST API (no devices, and
 // they reappear after an HA restart on the next update).
 
 type Device struct {
@@ -29,7 +24,7 @@ type Device struct {
 }
 
 type EntityDef struct {
-	Component   string // sensor | binary_sensor | button
+	Component   string // sensor | binary_sensor | button | device_tracker
 	Key         string // stable unique id suffix, e.g. u3_distance_today
 	ObjectID    string // moonpebble_ana_distance_today
 	Name        string // "Distance today"
@@ -58,7 +53,7 @@ func (p *restPublisher) Kind() string { return "rest" }
 func (p *restPublisher) Close()       {}
 func (p *restPublisher) Publish(e EntityDef, state string, attrs map[string]any) error {
 	if e.Component == "button" {
-		return nil // needs MQTT
+		return nil // needs the integration
 	}
 	a := map[string]any{"friendly_name": e.Device.Name + " " + strings.ToLower(e.Name[:1]) + e.Name[1:]}
 	for k, v := range attrs {
@@ -82,173 +77,6 @@ func (p *restPublisher) Publish(e EntityDef, state string, attrs map[string]any)
 	return p.ha.post(context.Background(), "/api/states/"+e.Component+"."+e.ObjectID, map[string]any{"state": state, "attributes": a})
 }
 
-// ---------------------------------------------------------------- MQTT
-
-type mqttPublisher struct {
-	client     mqtt.Client
-	mu         sync.Mutex
-	discovered map[string]string // key -> config payload already sent
-	onPress    func(key string)
-}
-
-const mqttBase = "moonpebble"
-
-func newMQTTPublisher(broker, user, pass string, onPress func(string)) (*mqttPublisher, error) {
-	p := &mqttPublisher{discovered: map[string]string{}, onPress: onPress}
-	opts := mqtt.NewClientOptions().AddBroker(broker).SetClientID("moonpebble-"+strconv.Itoa(os.Getpid())).
-		SetUsername(user).SetPassword(pass).SetAutoReconnect(true).SetConnectRetry(true).
-		SetWill(mqttBase+"/status", "offline", 1, true)
-	opts.SetOnConnectHandler(func(c mqtt.Client) {
-		c.Publish(mqttBase+"/status", 1, true, "online")
-		c.Subscribe(mqttBase+"/cmd/+", 1, func(_ mqtt.Client, m mqtt.Message) {
-			if p.onPress != nil {
-				p.onPress(strings.TrimPrefix(m.Topic(), mqttBase+"/cmd/"))
-			}
-		})
-		// HA restarted: re-announce everything when it comes back.
-		c.Subscribe("homeassistant/status", 1, func(_ mqtt.Client, m mqtt.Message) {
-			if string(m.Payload()) == "online" {
-				p.mu.Lock()
-				p.discovered = map[string]string{}
-				p.mu.Unlock()
-			}
-		})
-		// After a broker reconnect, discovery configs are retained anyway.
-	})
-	p.client = mqtt.NewClient(opts)
-	t := p.client.Connect()
-	if !t.WaitTimeout(10*time.Second) || t.Error() != nil {
-		return nil, fmt.Errorf("mqtt connect %s: %v", broker, t.Error())
-	}
-	return p, nil
-}
-
-func (p *mqttPublisher) Kind() string { return "mqtt" }
-func (p *mqttPublisher) Close() {
-	p.client.Publish(mqttBase+"/status", 1, true, "offline").WaitTimeout(2 * time.Second)
-	p.client.Disconnect(500)
-}
-
-// discoveryConfig is the MQTT discovery payload of an entity.
-func discoveryConfig(e EntityDef) map[string]any {
-	base := mqttBase + "/" + e.Key
-	cfg := map[string]any{
-		"name":                  e.Name,
-		"unique_id":             "moonpebble_" + e.Key,
-		"default_entity_id":     e.Component + "." + e.ObjectID,
-		"availability_topic":    mqttBase + "/status",
-		"has_entity_name":       true,
-		"device":                map[string]any{"identifiers": []string{e.Device.ID}, "name": e.Device.Name, "manufacturer": "Moonpebble", "model": "Location history", "sw_version": version},
-		"origin":                map[string]any{"name": "Moonpebble", "sw_version": version, "support_url": "https://github.com/jb773/moonpebble"},
-		"json_attributes_topic": base + "/attributes",
-	}
-	if e.Device.ID != "moonpebble" {
-		cfg["device"].(map[string]any)["via_device"] = "moonpebble"
-	}
-	switch e.Component {
-	case "button":
-		cfg["command_topic"] = mqttBase + "/cmd/" + e.Key
-		delete(cfg, "json_attributes_topic")
-	case "binary_sensor":
-		cfg["state_topic"] = base + "/state"
-		cfg["payload_on"], cfg["payload_off"] = "on", "off"
-	case "device_tracker":
-		// No state topic: Home Assistant places it from the latitude, longitude and gps_accuracy attributes and
-		// works out home / not_home / the zone itself.
-		cfg["source_type"] = "gps"
-	default:
-		cfg["state_topic"] = base + "/state"
-	}
-	if e.LastReset {
-		// HA's documented way: read last_reset from the entity's own attributes, which are published (on the
-		// attributes topic) just before each state.
-		cfg["last_reset_value_template"] = "{{ state_attr(entity_id, 'last_reset') }}"
-	}
-	for k, v := range map[string]string{"device_class": e.DeviceClass, "state_class": e.StateClass, "unit_of_measurement": e.Unit, "icon": e.Icon, "entity_category": e.Category} {
-		if v != "" {
-			cfg[k] = v
-		}
-	}
-	if e.Options != nil {
-		cfg["options"] = e.Options
-	}
-	if e.Precision >= 0 && e.Component == "sensor" && e.Unit != "" {
-		cfg["suggested_display_precision"] = e.Precision
-	}
-	return cfg
-}
-
-func (p *mqttPublisher) Publish(e EntityDef, state string, attrs map[string]any) error {
-	base := mqttBase + "/" + e.Key
-	b, _ := json.Marshal(discoveryConfig(e))
-	p.mu.Lock()
-	changed := p.discovered[e.Key] != string(b)
-	p.discovered[e.Key] = string(b)
-	p.mu.Unlock()
-	if changed {
-		p.client.Publish("homeassistant/"+e.Component+"/moonpebble/"+e.Key+"/config", 1, true, b).WaitTimeout(5 * time.Second)
-	}
-	if e.Component == "button" {
-		return nil
-	}
-	if attrs != nil {
-		ab, _ := json.Marshal(attrs)
-		t := p.client.Publish(base+"/attributes", 0, true, ab)
-		if e.Component == "device_tracker" {
-			t.WaitTimeout(5 * time.Second)
-			return t.Error()
-		}
-	}
-	t := p.client.Publish(base+"/state", 0, true, state)
-	t.WaitTimeout(5 * time.Second)
-	return t.Error()
-}
-
-// Unpublish removes a person's entities when the person is deleted.
-func (p *mqttPublisher) Unpublish(e EntityDef) {
-	p.client.Publish("homeassistant/"+e.Component+"/moonpebble/"+e.Key+"/config", 1, true, "")
-	p.mu.Lock()
-	delete(p.discovered, e.Key)
-	p.mu.Unlock()
-}
-
-// mqttFromEnv finds a broker: MQTT_URL (mqtt://user:pass@host:1883), or the
-// Supervisor's MQTT service (Mosquitto add-on) when running as an add-on.
-func mqttBroker(ctx context.Context, h *HA) (broker, user, pass string, ok bool) {
-	if raw := os.Getenv("MQTT_URL"); raw != "" {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return "", "", "", false
-		}
-		pw, _ := u.User.Password()
-		scheme := "tcp"
-		if u.Scheme == "mqtts" || u.Scheme == "ssl" {
-			scheme = "ssl"
-		}
-		return scheme + "://" + u.Host, u.User.Username(), pw, true
-	}
-	if os.Getenv("SUPERVISOR_TOKEN") == "" || h == nil {
-		return "", "", "", false
-	}
-	var svc struct {
-		Data struct {
-			Host     string `json:"host"`
-			Port     int    `json:"port"`
-			SSL      bool   `json:"ssl"`
-			Username string `json:"username"`
-			Password string `json:"password"`
-		} `json:"data"`
-	}
-	if err := h.supervisorGet(ctx, "/services/mqtt", &svc); err != nil || svc.Data.Host == "" {
-		return "", "", "", false
-	}
-	scheme := "tcp"
-	if svc.Data.SSL {
-		scheme = "ssl"
-	}
-	return fmt.Sprintf("%s://%s:%d", scheme, svc.Data.Host, svc.Data.Port), svc.Data.Username, svc.Data.Password, true
-}
-
 // ---------------------------------------------------------------- reporter
 
 // Reporter keeps HA's view of Moonpebble current: every person's status after
@@ -261,6 +89,7 @@ type Reporter struct {
 	calc       *statusCalc
 	geo        *Geocoder
 	pub        Publisher
+	ip         *integrationPublisher // pub, when it is the integration's (nil in tests with a fake)
 	kick       chan struct{}
 	mu         sync.Mutex
 	prev       map[int64]PersonStatus
@@ -280,12 +109,23 @@ func NewReporter(ha *HA, st *Store, cfg *Config, geo *Geocoder) *Reporter {
 	if ha == nil {
 		return nil
 	}
-	return &Reporter{
+	r := &Reporter{
 		ha: ha, st: st, cfg: cfg, geo: geo,
 		calc: newStatusCalc(st, cfg, ha.Zones, geo),
 		kick: make(chan struct{}, 1), prev: map[int64]PersonStatus{}, seen: map[int64][]EntityDef{},
 		vev: newVehicleEventer(), vseen: map[int64][]EntityDef{}, tripSent: map[int64][]int64{},
 	}
+	r.ip = newIntegrationPublisher(&restPublisher{ha: ha}, r.onPress)
+	r.pub = r.ip
+	return r
+}
+
+// integ is the publisher the Home Assistant integration reads from; nil without a reporter.
+func (r *Reporter) integ() *integrationPublisher {
+	if r == nil {
+		return nil
+	}
+	return r.ip
 }
 
 func (r *Reporter) Mode() string {
@@ -324,18 +164,9 @@ func (r *Reporter) Run(ctx context.Context) {
 	for i := 0; i < 30 && r.ha.statusIs("connecting"); i++ {
 		time.Sleep(time.Second)
 	}
-	if broker, user, pass, ok := mqttBroker(ctx, r.ha); ok {
-		p, err := newMQTTPublisher(broker, user, pass, r.onPress)
-		if err != nil {
-			log.Printf("entities: %v; falling back to REST states", err)
-		} else {
-			r.pub = p
-			log.Printf("entities: MQTT discovery via %s", broker)
-		}
-	}
-	if r.pub == nil {
-		r.pub = &restPublisher{ha: r.ha}
-		log.Printf("entities: REST states (install the Mosquitto add-on for devices and unique ids)")
+	if r.ip != nil {
+		go installIntegration(ctx, r.ha, r.ip)
+		log.Printf("entities: through the Moonpebble integration (plain REST states until it is installed)")
 	}
 	defer r.pub.Close()
 	var info struct {
@@ -405,7 +236,7 @@ func (r *Reporter) reportAll(ctx context.Context) {
 	r.reportVehicles(ctx, users, statuses, loc, now)
 	r.publishHub(users)
 	// People deleted in Moonpebble lose their entities too.
-	if mp, ok := r.pub.(*mqttPublisher); ok {
+	if mp, ok := r.pub.(unpublisher); ok {
 		r.mu.Lock()
 		for id, defs := range r.seen {
 			if !live[id] {
@@ -610,7 +441,7 @@ func (r *Reporter) publishPerson(u User, ps PersonStatus) {
 	r.seen[u.ID] = list
 	r.mu.Unlock()
 	// An entity no longer published (the last vehicle deleted) goes from Home Assistant too.
-	if mp, ok := r.pub.(*mqttPublisher); ok {
+	if mp, ok := r.pub.(unpublisher); ok {
 		now := map[string]bool{}
 		for _, d := range list {
 			now[d.Key] = true
@@ -670,7 +501,7 @@ func (r *Reporter) publishHub(users []User) {
 		r.pub.Publish(es.Def, es.State, es.Attrs)
 	}
 	dev := Device{ID: "moonpebble", Name: "Moonpebble"}
-	if _, ok := r.pub.(*mqttPublisher); ok {
+	{
 		b := EntityDef{Component: "button", Key: "backfill", ObjectID: "moonpebble_import_history", Name: "Import recorder history", Device: dev, Icon: "mdi:history", Category: "config", Precision: -1}
 		r.pub.Publish(b, "", nil)
 		rf := EntityDef{Component: "button", Key: "refresh", ObjectID: "moonpebble_refresh", Name: "Refresh", Device: dev, Icon: "mdi:refresh", Category: "diagnostic", Precision: -1}
