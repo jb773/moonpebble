@@ -8,6 +8,7 @@ Detailed notes for Moonpebble. The [README](../../README.md) has the overview an
 - [Place groups](Place-Groups.md)
 - [Notes](Notes.md)
 - [People](People.md)
+- [Vehicles](Vehicles.md)
 - [Settings](Settings.md)
 - [Appearance and units](Appearance-and-Units.md)
 - [Interface](Interface.md)

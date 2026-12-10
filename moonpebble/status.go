@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,17 @@ type PersonStatus struct {
 	Address    string // postal address of where they are, once looked up; "" while moving
 	Moving     bool
 	Mode       string // walking | cycling | driving | flying | stationary | unknown
+
+	// The vehicle they are in right now by its signals (vehicles.go), moving or not. VehiclesOn: any vehicle is set
+	// up, so the vehicle entities exist.
+	InVehicle  bool
+	Vehicle    *LiveVehicle
+	VehiclesOn bool
+	// Where the newest fix is (for a vehicle's position while they are in it), and the legs of today's journeys
+	// that had a vehicle (for the vehicles' distances and where they were left).
+	LastLat, LastLon float64
+	LastAcc          float64
+	VehicleLegs      []vehicleLeg
 
 	Timeline []TimelineItem
 	Route    string // Google encoded polyline of today's track
@@ -79,6 +91,10 @@ type TimelineItem struct {
 	Lat   float64 `json:"la,omitempty"`
 	Lon   float64 `json:"lo,omitempty"`
 	Group string  `json:"g,omitempty"` // the place's group (stays)
+	// Vehicle: the vehicle a trip was in, as its display text (moves).
+	Vehicle string `json:"v,omitempty"`
+	// Seat: driver | passenger in that vehicle, when it is known (moves), so a card can say rode along, not drove.
+	Seat string `json:"vs,omitempty"`
 }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
@@ -108,6 +124,9 @@ type statusCalc struct {
 	past  map[int64]map[string]float64 // user -> date -> distance, for finished days
 }
 
+// zonesNow is the zones days are built with, the same ones for everything that reads days.
+func (c *statusCalc) zonesNow() []Zone { return mergeZones(c.zones(), c.st) }
+
 func newStatusCalc(st *Store, cfg *Config, zones func() []Zone, geo *Geocoder) *statusCalc {
 	return &statusCalc{st: st, cfg: cfg, zones: zones, geo: geo, past: map[int64]map[string]float64{}}
 }
@@ -134,7 +153,12 @@ func (c *statusCalc) compute(u User, loc *time.Location, now time.Time) PersonSt
 	}
 	if p, _ := c.st.PointBefore(sources, now.Unix()+1); p != nil {
 		ps.LastSeen = p.TS
+		ps.LastLat, ps.LastLon = p.Lat, p.Lon
+		if p.Acc != nil {
+			ps.LastAcc = *p.Acc
+		}
 	}
+	ps.VehicleLegs = vehicleLegsOf(u.ID, day)
 	for _, e := range day.Entries {
 		if e.Kind == "stay" {
 			ps.VisitsToday++
@@ -169,6 +193,7 @@ func (c *statusCalc) compute(u User, loc *time.Location, now time.Time) PersonSt
 		}
 	}
 	c.followNewest(&ps, day, zones, now.Unix())
+	c.liveVehicle(&ps, u, now.Unix())
 	// Days are cut at midnight, so a stay that began before today opens at 12:00 AM. Say when it really began.
 	if ps.Mode == "stationary" && ps.Place != "" {
 		switch {
@@ -306,6 +331,9 @@ func timelineItems(entries []Entry) []TimelineItem {
 			it.Group = e.Group
 		} else {
 			it.Type, it.Dist = firstNonEmpty(e.Mode, "unknown"), e.DistanceM
+			if e.Vehicle != nil {
+				it.Vehicle, it.Seat = e.Vehicle.Display, e.Vehicle.Role
+			}
 		}
 		out = append(out, it)
 	}
@@ -434,4 +462,24 @@ func encodePolyline(pts [][2]float64) string {
 		plat, plon = lat, lon
 	}
 	return sb.String()
+}
+
+// liveVehicle fills in the vehicle the person is in now. A rule's ignore zones mute it while they are stopped
+// there (the car's hotspot reaching the kitchen).
+func (c *statusCalc) liveVehicle(ps *PersonStatus, u User, now int64) {
+	ps.VehiclesOn = len(c.st.vehicleCat().vehicles) > 0
+	p := c.st.LivePresence(u.ID, now)
+	if p == nil {
+		return
+	}
+	if !ps.Moving && ps.PlaceZone != "" && slices.Contains(p.IgnoreZones, ps.PlaceZone) {
+		return
+	}
+	// Moving on foot while the signal lingers is not a drive.
+	moving := ps.Moving && ps.Mode != "walking" && ps.Mode != "running"
+	if !c.st.vehicleInUse(p, moving, now) {
+		return
+	}
+	ps.Vehicle = c.st.liveVehicle(p)
+	ps.InVehicle = ps.Vehicle != nil
 }

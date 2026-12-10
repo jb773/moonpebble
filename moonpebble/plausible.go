@@ -65,7 +65,7 @@ func sparseModeTop(avgKmh, topKmh float64) string {
 // between them) was the car pulling out of a lot or crawling in traffic: nobody gets a bike out during a
 // short stop in the middle of a drive. Walking in between breaks the link (park, walk, ride is possible), and
 // so does the phone itself saying the person was on a bike.
-func vehicleContinuity(rows []mrow, segs []Segment) []Segment {
+func vehicleContinuity(rows []mrow, segs []Segment, spans []vSpan) []Segment {
 	if modeDisabled("driving") {
 		return segs
 	}
@@ -80,7 +80,8 @@ func vehicleContinuity(rows []mrow, segs []Segment) []Segment {
 	changed := false
 	for i := range segs {
 		s := &segs[i]
-		if s.Mode != "cycling" || bikeHinted(rows, s.Start, s.End) {
+		// A bike the user set up, connected for this stretch, settles it the same way the phone's own word does.
+		if s.Mode != "cycling" || bikeHinted(rows, s.Start, s.End) || spanSays(spans, s.Start, s.End, "cycling") {
 			continue
 		}
 		for _, n := range []*Segment{neighbour(i, -1), neighbour(i, 1)} {

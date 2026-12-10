@@ -1002,7 +1002,7 @@ async function renderPeople(body, live = () => true) {
 
 // ---------------------------------------------------------------- export
 async function renderExport(body, live = () => true) {
-  const [st, users] = await Promise.all([api("api/export/status"), api("api/users")])
+  const [st, users, vehicles] = await Promise.all([api("api/export/status"), api("api/users"), api("api/vehicles").then((r) => r.vehicles).catch(() => [])])
   if (!live()) return
   const admin = S.me?.is_admin
   const sel = users.map((u) => `<option value="${u.id}" ${u.id === S.userId ? "selected" : ""}>${esc(u.name)}</option>`).join("")
@@ -1018,9 +1018,16 @@ async function renderExport(body, live = () => true) {
       <label class="form-row form-row--stack"><span class="label-text">To</span><input class="input" type="date" id="ex-to"></label>
     </div>
     <p class="muted text-sm">Leave the dates empty for everything.</p>
+    ${vehicles.length ? `<div class="export-form">
+      <label class="form-row form-row--stack"><span class="label-text">Mileage log: vehicle</span>
+        <select class="select" id="ex-veh"><option value="">All vehicles</option>${vehicles.map((v) => `<option value="${v.id}">${esc(v.display_text || v.name)}</option>`).join("")}<option value="other">Another vehicle</option></select></label>
+      <label class="form-row form-row--stack"><span class="label-text">Mileage log: seat</span>
+        <select class="select" id="ex-seat"><option value="">Either seat</option><option value="driver">Only journeys I drove (as the driver)</option><option value="passenger">Only journeys as a passenger</option></select></label>
+    </div>` : ""}
     <div class="export-grid">
       <a class="export-tile" id="ex-daily" href="#">${icon("layers", "w-5")}<b>Daily files</b><span>A zip with one GeoJSON file per day (<code>2026/2026-05-31.geojson</code>).</span><em class="export-tile__go">${icon("download", "w-4")} Download .zip</em></a>
       <a class="export-tile" id="ex-geojson" href="#">${icon("download", "w-5")}<b>One GeoJSON file</b><span>Every point in the range, in one file.</span><em class="export-tile__go">${icon("download", "w-4")} Download .geojson</em></a>
+      <a class="export-tile" id="ex-mileage" href="#">${icon("car", "w-5")}<b>Mileage log</b><span>A CSV with one row per journey in a vehicle: date, places, distance, vehicle, seat. For a spreadsheet or a business mileage claim. Shows one person's journeys: the one picked above, or you.</span><em class="export-tile__go">${icon("download", "w-4")} Download .csv</em></a>
       <a class="export-tile" id="ex-gpx" href="#">${icon("route", "w-5")}<b>GPX</b><span>For GPS apps and Strava-style tools. Tracks are split where there is a long gap.</span><em class="export-tile__go">${icon("download", "w-4")} Download .gpx</em></a>
     </div>
   </div>
@@ -1054,6 +1061,20 @@ async function renderExport(body, live = () => true) {
   wire("#ex-daily", "api/export/daily.zip", "moonpebble-daily-files.zip")
   wire("#ex-geojson", "api/export.geojson", "moonpebble-export.geojson")
   wire("#ex-gpx", "api/export.gpx", "moonpebble-export.gpx")
+  {
+    // The mileage log is one person's: the one picked above, or whoever is looking.
+    const a = $("#ex-mileage")
+    const set = () => {
+      const p = new URLSearchParams(q())
+      if (!p.get("user") && S.userId) p.set("user", S.userId)
+      if ($("#ex-veh")?.value) p.set("vehicle", $("#ex-veh").value)
+      if ($("#ex-seat")?.value) p.set("seat", $("#ex-seat").value)
+      a.href = "api/export/mileage.csv?" + p
+      a.setAttribute("download", "moonpebble-mileage.csv")
+    }
+    set()
+    ;["#ex-user", "#ex-from", "#ex-to", "#ex-veh", "#ex-seat"].forEach((x) => $(x)?.addEventListener("change", set))
+  }
   const run = (full) => async (e) => {
     if (full && !confirm("Rewrite every day file in the share folder from the database? Files you changed there by hand are overwritten.")) return
     const done = busyButton(e.currentTarget)

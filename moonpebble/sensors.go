@@ -38,6 +38,7 @@ const (
 	sensorSpeed    = "speed"    // a device tracker update: value is its speed in m/s (none if it had none)
 	sensorActivity = "activity" // the phone's activity sensor changed: text is its state
 	sensorFix      = "fix"      // a person fix was stored: value / text are the speed / activity it was given
+	sensorVehicle  = "vehicle"  // an entity a vehicle rule reads changed: text is its state, attrs say whether it matched
 )
 
 type SensorEvent struct {

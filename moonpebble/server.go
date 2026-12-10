@@ -73,6 +73,7 @@ func newServer(cfg *Config, st *Store, ha *HA, geo *Geocoder) *Server {
 	s.mux.HandleFunc("GET /api/sensors/log.json", s.handleSensorLog)
 	s.mux.HandleFunc("GET /api/export.gpx", s.handleExportGPX)
 	s.mux.HandleFunc("GET /api/export/daily.zip", s.handleExportDaily)
+	s.mux.HandleFunc("GET /api/export/mileage.csv", s.handleExportMileage)
 	s.mux.HandleFunc("GET /api/backup.zip", s.handleBackup)
 	s.mux.HandleFunc("GET /api/export/status", s.handleExportStatus)
 	s.mux.HandleFunc("POST /api/export/run", s.handleExportRun)
@@ -116,6 +117,14 @@ func newServer(cfg *Config, st *Store, ha *HA, geo *Geocoder) *Server {
 	s.mux.HandleFunc("GET /api/geocode/search", s.handleGeoSearch)
 	s.mux.HandleFunc("POST /api/visits/review", s.handleReview)
 	s.mux.HandleFunc("POST /api/modes", s.handleModeOverride)
+	s.mux.HandleFunc("POST /api/vehicles/override", s.handleVehicleOverride)
+	s.mux.HandleFunc("GET /api/vehicles", s.handleVehicles)
+	s.mux.HandleFunc("POST /api/vehicles", s.handleSaveVehicle)
+	s.mux.HandleFunc("PUT /api/vehicles/{id}", s.handleSaveVehicle)
+	s.mux.HandleFunc("DELETE /api/vehicles/{id}", s.handleDeleteVehicle)
+	s.mux.HandleFunc("GET /api/vehicles/entities", s.handleVehicleEntities)
+	s.mux.HandleFunc("GET /api/vehicles/values", s.handleVehicleValues)
+	s.mux.HandleFunc("POST /api/vehicles/test", s.handleVehicleTest)
 	s.mux.HandleFunc("GET /api/tracks", s.handleTracks)
 	s.mux.HandleFunc("POST /api/points/delete", s.handleDeletePoints)
 	s.mux.HandleFunc("GET /api/tz", s.handleTZ)
@@ -431,7 +440,12 @@ func buildDayUntil(st *Store, sources []string, dayStart time.Time, loc *time.Lo
 	if dayStart.Unix() > now {
 		return DaySummary{Entries: []Entry{}, Track: [][3]float64{}}
 	}
-	day := BuildDay(pts, seed, dayStart.Unix(), dayEnd.Unix(), now, cfg, zones)
+	// The vehicles the person was in, an hour either side so a drive across midnight keeps its car.
+	dv := st.vehicleEvidence(sources, dayStart.Unix()-3600, min(until, dayEnd.Unix())+3600)
+	if dv != nil {
+		dv.loc = dayStart.Location()
+	}
+	day := BuildDayWith(pts, seed, dayStart.Unix(), dayEnd.Unix(), now, cfg, zones, dv)
 	// Stops with no zone or place get an address, like Dawarich's geocoded visits.
 	for i := range day.Entries {
 		e := &day.Entries[i]
@@ -871,7 +885,7 @@ func (s *Server) handleBackfill(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 	n, err := s.ha.Backfill(ctx, days)
-	if n > 0 {
+	if n > 0 || len(s.ha.Watched()) > 0 { // new points, or past vehicle signals
 		s.changed() // past days, the cached ones, have new points
 	}
 	if err != nil {
@@ -924,8 +938,17 @@ func (s *Server) handleHAPreview(w http.ResponseWriter, r *http.Request) {
 		}
 		states[es.Def.Component+"."+es.Def.ObjectID] = map[string]any{"state": es.State, "attributes": a, "last_updated": now.UTC().Format(time.RFC3339)}
 	}
+	statuses := map[int64]PersonStatus{}
 	for _, u := range users {
-		for _, es := range personStates(u, calc.compute(u, s.loc(r), now), unit, div, "/hassio/ingress/moonpebble") {
+		ps := calc.compute(u, s.loc(r), now)
+		statuses[u.ID] = ps
+		for _, es := range personStates(u, ps, unit, div, "/hassio/ingress/moonpebble") {
+			add(es)
+		}
+	}
+	vr := newVehicleReport(s.st, s.cfg, s.ha.Zones)
+	for _, vs := range vr.compute(users, statuses, s.loc(r), now) {
+		for _, es := range vehicleEntityStates(vs, unit, div) {
 			add(es)
 		}
 	}

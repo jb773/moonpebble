@@ -338,7 +338,9 @@ export const MODES = {
   walking: { verb: "walked", label: "Walking", icon: "footprints", mdi: "mdi:walk" },
   running: { verb: "ran", label: "Running", icon: "activity", mdi: "mdi:run" },
   cycling: { verb: "cycled", label: "Cycling", icon: "bike", mdi: "mdi:bike" },
-  driving: { verb: "drove", label: "Driving", icon: "car", mdi: "mdi:car" },
+  // The mode is the vehicle, whoever is at the wheel: "Car" sits with Bus and Train. What someone did in it is the verb,
+  // and it depends on the seat (modeFor).
+  driving: { verb: "drove", label: "Car", icon: "car", mdi: "mdi:car" },
   bus: { verb: "took the bus", label: "Bus", icon: "bus", mdi: "mdi:bus" },
   train: { verb: "took the train", label: "Train", icon: "train-front", mdi: "mdi:train" },
   boat: { verb: "sailed", label: "Boat", icon: "ship", mdi: "mdi:ferry" },
@@ -348,6 +350,8 @@ export const MODES = {
   unknown: { verb: "traveled", label: "Other", icon: "route", mdi: "mdi:map-marker-path" },
 }
 export const mode = (m) => MODES[m] || MODES.unknown
+/** A mode as someone did it: in a car, the driver "drove" and a passenger "rode along" (the seat is "driver", "passenger" or unknown). */
+export const modeFor = (m, seat) => (m === "driving" && seat === "passenger" ? { ...MODES.driving, verb: "rode along" } : mode(m))
 export const modeVar = (m) => `var(--mode-${MODES[m] ? m : "unknown"})`
 export function modeColor(m) {
   return getComputedStyle(document.documentElement).getPropertyValue(`--mode-${MODES[m] ? m : "unknown"}`).trim() || "#888"

@@ -2,9 +2,10 @@
 // Integrations). What Dawarich has for accounts, e-mail, billing, family and
 // photo services is not here; Home Assistant takes the place of Integrations.
 import { themeMode, setThemeMode, resolveTheme } from "./theme.js"
+import { vehiclesTab, forgetVehicleCaches } from "./vehicles.js"
 import { $, $$, api, esc, icon, S, store, toast, setupFormatters, MODES, DATE_FORMATS, formatDate, len, lenUnit, lenFromM, lenToM, unit, FONTS, applyChrome, isMi, speedUnit } from "./util.js"
 
-const TABS = { general: "General", processing: "Data processing", "home-assistant": "Home Assistant", services: "Services", sensors: "Sensors" }
+const TABS = { general: "General", processing: "Data processing", "home-assistant": "Home Assistant", vehicles: "Vehicles", services: "Services", sensors: "Sensors" }
 const ALIASES = { integrations: "home-assistant", ha: "home-assistant" } // where these used to be
 let tab = "general"
 
@@ -30,6 +31,7 @@ export async function renderSettingsPage(which = tab) {
     else if (tab === "processing") await processing(body)
     else if (tab === "services") await services(body)
     else if (tab === "sensors") await sensors(body)
+    else if (tab === "vehicles") { forgetVehicleCaches(); await vehiclesTab(body) }
     else await homeAssistant(body)
   } catch (e) { body.innerHTML = `<div class="card"><p class="text-error">${esc(e.message)}</p></div>` }
 }
@@ -465,7 +467,9 @@ async function services(body) {
 // ---------------------------------------------------------------- sensors
 // What each person's phone tells Home Assistant besides its position, live and as a log: for working out
 // why a trip got the mode it did.
-let sensorView = { user: 0, hours: 24, kinds: { fix: true, speed: true, activity: true } }
+let sensorView = { user: 0, hours: 24, kinds: { fix: true, speed: true, activity: true, vehicle: true } }
+
+const truncText = (t) => (t.length > 80 ? t.slice(0, 80) + "…" : t)
 
 async function sensors(body) {
   const to = Math.floor(Date.now() / 1000) + 1
@@ -536,8 +540,8 @@ async function sensors(body) {
     }
     return bits.join(" · ")
   }
-  const value = (e) => (e.kind === "activity" ? esc(e.text || "—") : e.kind === "fix" ? `${mps(e.value)}${e.text ? ` · ${esc(e.text)}` : ""}` : mps(e.value))
-  const kindLabel = { fix: "Fix stored", speed: "Tracker update", activity: "Activity" }
+  const value = (e) => (e.kind === "activity" || e.kind === "vehicle" ? esc(truncText(e.text || "—")) : e.kind === "fix" ? `${mps(e.value)}${e.text ? ` · ${esc(e.text)}` : ""}` : mps(e.value))
+  const kindLabel = { fix: "Fix stored", speed: "Tracker update", activity: "Activity", vehicle: "Vehicle signal" }
   const shown = r.events.filter((e) => sensorView.kinds[e.kind]).reverse()
   const logQ = new URLSearchParams({ from: r.from, to: r.to, user: r.user })
 

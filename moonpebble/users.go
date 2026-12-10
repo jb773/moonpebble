@@ -209,6 +209,11 @@ func (s *Store) DeleteUser(id int64) (found bool, err error) {
 		`DELETE FROM mode_overrides WHERE user_id = ?`,
 		`DELETE FROM trips WHERE user_id = ?`,
 		`DELETE FROM notes WHERE user_id = ? AND kind IN ('visit', 'day')`,
+		`DELETE FROM vehicle_rules WHERE user_id = ?`,
+		`DELETE FROM vehicle_overrides WHERE user_id = ?`,
+		`DELETE FROM vehicle_people WHERE user_id = ?`,
+		`DELETE FROM vehicle_seat_rules WHERE user_id = ?`,
+		`DELETE FROM vehicle_seat_rules WHERE with_user = ?`,
 	} {
 		if _, err := tx.Exec(q, id); err != nil {
 			return false, err
@@ -217,7 +222,12 @@ func (s *Store) DeleteUser(id int64) (found bool, err error) {
 	if _, err := tx.Exec(`DELETE FROM settings WHERE key = ?`, fmt.Sprintf("trip_dismissed_%d", id)); err != nil {
 		return false, err
 	}
-	return true, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	s.pruneVehicleSignals()
+	s.reloadVehicles()
+	return true, nil
 }
 
 func (s *Store) AssignSource(userID int64, src string) error {

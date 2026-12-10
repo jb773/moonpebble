@@ -129,7 +129,8 @@ func (p *mqttPublisher) Close() {
 	p.client.Disconnect(500)
 }
 
-func (p *mqttPublisher) Publish(e EntityDef, state string, attrs map[string]any) error {
+// discoveryConfig is the MQTT discovery payload of an entity.
+func discoveryConfig(e EntityDef) map[string]any {
 	base := mqttBase + "/" + e.Key
 	cfg := map[string]any{
 		"name":                  e.Name,
@@ -151,6 +152,10 @@ func (p *mqttPublisher) Publish(e EntityDef, state string, attrs map[string]any)
 	case "binary_sensor":
 		cfg["state_topic"] = base + "/state"
 		cfg["payload_on"], cfg["payload_off"] = "on", "off"
+	case "device_tracker":
+		// No state topic: Home Assistant places it from the latitude, longitude and gps_accuracy attributes and
+		// works out home / not_home / the zone itself.
+		cfg["source_type"] = "gps"
 	default:
 		cfg["state_topic"] = base + "/state"
 	}
@@ -170,7 +175,12 @@ func (p *mqttPublisher) Publish(e EntityDef, state string, attrs map[string]any)
 	if e.Precision >= 0 && e.Component == "sensor" && e.Unit != "" {
 		cfg["suggested_display_precision"] = e.Precision
 	}
-	b, _ := json.Marshal(cfg)
+	return cfg
+}
+
+func (p *mqttPublisher) Publish(e EntityDef, state string, attrs map[string]any) error {
+	base := mqttBase + "/" + e.Key
+	b, _ := json.Marshal(discoveryConfig(e))
 	p.mu.Lock()
 	changed := p.discovered[e.Key] != string(b)
 	p.discovered[e.Key] = string(b)
@@ -183,7 +193,11 @@ func (p *mqttPublisher) Publish(e EntityDef, state string, attrs map[string]any)
 	}
 	if attrs != nil {
 		ab, _ := json.Marshal(attrs)
-		p.client.Publish(base+"/attributes", 0, true, ab)
+		t := p.client.Publish(base+"/attributes", 0, true, ab)
+		if e.Component == "device_tracker" {
+			t.WaitTimeout(5 * time.Second)
+			return t.Error()
+		}
 	}
 	t := p.client.Publish(base+"/state", 0, true, state)
 	t.WaitTimeout(5 * time.Second)
@@ -253,6 +267,13 @@ type Reporter struct {
 	seen       map[int64][]EntityDef
 	appPath    string
 	lastImport ImportInfo
+
+	// Vehicles (vehicle_report.go): their devices, which entities each was last given, and the events.
+	veh      *vehicleReport
+	vev      *vehicleEventer
+	vseen    map[int64][]EntityDef
+	tripSent map[int64][]int64                      // person -> starts of the journeys whose trip_ended event went lately
+	emit     func(name string, data map[string]any) // where events go; Home Assistant's event API when nil
 }
 
 func NewReporter(ha *HA, st *Store, cfg *Config, geo *Geocoder) *Reporter {
@@ -263,6 +284,7 @@ func NewReporter(ha *HA, st *Store, cfg *Config, geo *Geocoder) *Reporter {
 		ha: ha, st: st, cfg: cfg, geo: geo,
 		calc: newStatusCalc(st, cfg, ha.Zones, geo),
 		kick: make(chan struct{}, 1), prev: map[int64]PersonStatus{}, seen: map[int64][]EntityDef{},
+		vev: newVehicleEventer(), vseen: map[int64][]EntityDef{}, tripSent: map[int64][]int64{},
 	}
 }
 
@@ -372,12 +394,15 @@ func (r *Reporter) reportAll(ctx context.Context) {
 	loc := r.ha.Location()
 	now := time.Now()
 	live := map[int64]bool{}
+	statuses := map[int64]PersonStatus{}
 	for _, u := range users {
 		live[u.ID] = true
 		ps := r.calc.compute(u, loc, now)
+		statuses[u.ID] = ps
 		r.publishPerson(u, ps)
 		r.events(ctx, u, ps)
 	}
+	r.reportVehicles(ctx, users, statuses, loc, now)
 	r.publishHub(users)
 	// People deleted in Moonpebble lose their entities too.
 	if mp, ok := r.pub.(*mqttPublisher); ok {
@@ -446,6 +471,12 @@ func personEntities(u User, slug string, unit string) map[string]EntityDef {
 	ls := mk("sensor", "last_seen", "Last seen")
 	ls.DeviceClass, ls.Icon = "timestamp", "mdi:clock-check-outline"
 	e[ls.Key] = ls
+	veh := mk("sensor", "vehicle", "Vehicle")
+	veh.Icon = "mdi:car-connected"
+	e[veh.Key] = veh
+	inv := mk("binary_sensor", "in_vehicle", "In a vehicle")
+	inv.Icon = "mdi:car-seat"
+	e[inv.Key] = inv
 	tl := mk("sensor", "timeline", "Timeline")
 	tl.Icon, tl.Category = "mdi:timeline-clock-outline", "diagnostic"
 	e[tl.Key] = tl
@@ -500,7 +531,11 @@ func personStates(u User, ps PersonStatus, unit string, div float64, appPath str
 		}
 		return a
 	}
-	return []entityState{
+	var vehicle any
+	if ps.Vehicle != nil {
+		vehicle = ps.Vehicle.Display
+	}
+	out := []entityState{
 		{k("distance_today"), fmt.Sprintf("%.2f", ps.DistanceToday/div), withReset(ps.DayStart)},
 		{k("distance_month"), fmt.Sprintf("%.1f", ps.DistanceMonth/div), withReset(ps.MonthStart)},
 		{k("place"), place, map[string]any{
@@ -510,7 +545,7 @@ func personStates(u User, ps PersonStatus, unit string, div float64, appPath str
 		}},
 		{k("address"), addressState(ps), map[string]any{"place": place, "latitude": nullIfZero(ps.PlaceLat), "longitude": nullIfZero(ps.PlaceLon), "person": u.Person}},
 		{k("place_since"), isoTS(ps.PlaceSince), common},
-		{k("moving"), map[bool]string{true: "on", false: "off"}[ps.Moving], map[string]any{"mode": ps.Mode, "person": u.Person}},
+		{k("moving"), map[bool]string{true: "on", false: "off"}[ps.Moving], map[string]any{"mode": ps.Mode, "person": u.Person, "vehicle": vehicle}},
 		{k("travel_mode"), ps.Mode, common},
 		{k("visits_today"), strconv.Itoa(ps.VisitsToday), common},
 		{k("trips_today"), strconv.Itoa(ps.TripsToday), common},
@@ -524,8 +559,39 @@ func personStates(u User, ps PersonStatus, unit string, div float64, appPath str
 			"moving": ps.Moving, "mode": ps.Mode, "last_seen": isoOrNil(ps.LastSeen),
 			"distance_m": int64(ps.DistanceToday), "month_m": int64(ps.DistanceMonth), "moving_s": ps.MovingTodayS,
 			"trips": ps.TripsToday, "points": ps.PointsToday, "unit": unit, "entries": ps.Timeline, "route": ps.Route,
-			"week": ps.Week, "app_path": nullIfEmpty(appPath),
+			"week": ps.Week, "app_path": nullIfEmpty(appPath), "vehicle": vehicle, "in_vehicle": ps.InVehicle,
 		}},
+	}
+	if ps.VehiclesOn {
+		out = append(out, vehicleStates(k, u, ps)...)
+	}
+	return out
+}
+
+// vehicleStates are the person's vehicle entities: which vehicle they are in, and whether they are in one.
+func vehicleStates(k func(string) EntityDef, u User, ps PersonStatus) []entityState {
+	state, attrs := "none", map[string]any{"person": u.Person, "moonpebble_user": u.ID}
+	if v := ps.Vehicle; v != nil {
+		state = v.Display
+		if r := []rune(state); len(r) > 255 {
+			state = string(r[:255])
+		}
+		attrs["vehicle_id"], attrs["name"], attrs["kind"], attrs["mode"] = v.ID, v.Name, nullIfEmpty(v.Kind), nullIfEmpty(v.Mode)
+		attrs["make"], attrs["model"], attrs["color"] = nullIfEmpty(v.Make), nullIfEmpty(v.Model), nullIfEmpty(v.Color)
+		attrs["year"] = nil
+		if v.Year > 0 {
+			attrs["year"] = v.Year
+		}
+		attrs["role"], attrs["since"], attrs["signal"], attrs["value"], attrs["strong"] = nullIfEmpty(v.Role), isoOrNil(v.Since), v.Entity, v.Value, v.Strong
+		attrs["moving"] = ps.Moving
+	}
+	in := map[string]any{"person": u.Person, "moonpebble_user": u.ID, "vehicle": nil}
+	if ps.Vehicle != nil {
+		in["vehicle"], in["vehicle_id"] = ps.Vehicle.Display, ps.Vehicle.ID
+	}
+	return []entityState{
+		{k("vehicle"), state, attrs},
+		{k("in_vehicle"), map[bool]string{true: "on", false: "off"}[ps.InVehicle], in},
 	}
 }
 
@@ -540,8 +606,21 @@ func (r *Reporter) publishPerson(u User, ps PersonStatus) {
 		list = append(list, es.Def)
 	}
 	r.mu.Lock()
+	prev := r.seen[u.ID]
 	r.seen[u.ID] = list
 	r.mu.Unlock()
+	// An entity no longer published (the last vehicle deleted) goes from Home Assistant too.
+	if mp, ok := r.pub.(*mqttPublisher); ok {
+		now := map[string]bool{}
+		for _, d := range list {
+			now[d.Key] = true
+		}
+		for _, d := range prev {
+			if !now[d.Key] {
+				mp.Unpublish(d)
+			}
+		}
+	}
 }
 
 // hubStates builds the Moonpebble hub device's diagnostic entities.
@@ -628,14 +707,93 @@ func (r *Reporter) events(ctx context.Context, u User, ps PersonStatus) {
 		ev["place"], ev["kind"], ev["zone"], ev["group"] = prev.Place, prev.PlaceKind, nullIfEmpty(prev.PlaceZone), nullIfEmpty(prev.PlaceGroup)
 		ev["arrived"], ev["latitude"], ev["longitude"] = isoTS(prev.PlaceSince), prev.PlaceLat, prev.PlaceLon
 		ev["duration_min"] = (time.Now().Unix() - prev.PlaceSince) / 60
-		r.ha.post(ctx, "/api/events/moonpebble_departed", ev)
+		r.fire(ctx, "moonpebble_departed", ev)
 	}
 	if after != "" {
 		ev := copyMap(base)
 		ev["place"], ev["kind"], ev["zone"], ev["group"] = ps.Place, ps.PlaceKind, nullIfEmpty(ps.PlaceZone), nullIfEmpty(ps.PlaceGroup)
 		ev["arrived"], ev["latitude"], ev["longitude"] = isoTS(ps.PlaceSince), ps.PlaceLat, ps.PlaceLon
-		r.ha.post(ctx, "/api/events/moonpebble_arrived", ev)
+		r.fire(ctx, "moonpebble_arrived", ev)
+		r.tripEnded(ctx, u, ps)
 	}
+}
+
+// fire sends an event to Home Assistant.
+func (r *Reporter) fire(ctx context.Context, name string, data map[string]any) {
+	if r.emit != nil {
+		r.emit(name, data)
+		return
+	}
+	r.ha.post(ctx, "/api/events/"+name, data)
+}
+
+// tripEnded fires moonpebble_vehicle_trip_ended for the journey that has just ended at the place the person arrived
+// at, when it was in a vehicle with events on. Arrival already waits for the minimum stay, so it comes about ten
+// minutes after parking.
+func (r *Reporter) tripEnded(ctx context.Context, u User, ps PersonStatus) {
+	cat := r.st.vehicleCat()
+	anyOn := false
+	for _, v := range cat.vehicles {
+		anyOn = anyOn || v.HAEvents && !v.Archived
+	}
+	if !anyOn || ps.PlaceSince <= 0 {
+		return
+	}
+	loc := r.ha.Location()
+	if loc == nil {
+		loc = time.Local
+	}
+	now := time.Now().In(loc)
+	day0, err := time.ParseInLocation("2006-01-02", ps.Date, loc)
+	if err != nil {
+		day0 = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	}
+	unit, div := r.unit()
+	zones := r.calc.zonesNow()
+	r.mu.Lock()
+	last := r.tripSent[u.ID]
+	r.mu.Unlock()
+	day := userDay(r.st, u, day0, loc, r.cfg.Timeline, zones, r.geo, now)
+	ev, start := tripEndedEvent(u, ps, day, cat, unit, div, last)
+	if ev == nil && ps.PlaceSince < day0.Unix()+15*60 {
+		// Arrived just after midnight: the journey was yesterday's.
+		prev := userDay(r.st, u, day0.AddDate(0, 0, -1), loc, r.cfg.Timeline, zones, r.geo, now)
+		ev, start = tripEndedEvent(u, ps, prev, cat, unit, div, last)
+	}
+	if ev == nil {
+		return
+	}
+	r.mu.Lock()
+	r.tripSent[u.ID] = append(r.tripSent[u.ID], start)
+	if n := len(r.tripSent[u.ID]); n > 20 {
+		r.tripSent[u.ID] = r.tripSent[u.ID][n-20:]
+	}
+	r.mu.Unlock()
+	r.fire(ctx, ev.Name, ev.Data)
+}
+
+// reportVehicles gives the vehicles their devices and fires the vehicle events.
+func (r *Reporter) reportVehicles(ctx context.Context, users []User, statuses map[int64]PersonStatus, loc *time.Location, now time.Time) {
+	cat := r.st.vehicleCat()
+	seats := liveSeats(cat, statuses, now, loc)
+	var recheck time.Duration
+	for _, u := range users {
+		evs, again := r.vev.step(u, statuses[u.ID], seats[u.ID], cat, now)
+		for _, ev := range evs {
+			r.fire(ctx, ev.Name, ev.Data)
+		}
+		if again > 0 && (recheck == 0 || again < recheck) {
+			recheck = again
+		}
+	}
+	if recheck > 0 {
+		// A signal that has just gone: look again once the flap window is over, whatever else happens by then.
+		time.AfterFunc(recheck+time.Second, r.Kick)
+	}
+	if r.veh == nil {
+		r.veh = newVehicleReport(r.st, r.cfg, r.calc.zonesNow)
+	}
+	r.publishVehicles(r.veh.compute(users, statuses, loc, now))
 }
 
 func copyMap(m map[string]any) map[string]any {

@@ -24,7 +24,7 @@ import (
 //go:embed web
 var webFS embed.FS
 
-var version = "0.5.0"
+var version = "0.6.0"
 
 // Same Protomaps vector tiles Dawarich uses by default. TILE_URL may point
 // at other Protomaps-schema vector tiles ({z}/{x}/{y}.mvt|.pbf) or at any
@@ -231,6 +231,10 @@ func main() {
 	}
 	server := newServer(cfg, st, ha, geo)
 	server.rep = rep
+	if ha != nil {
+		ha.OnSignal = server.onVehicleSignal
+	}
+	server.syncVehicles() // and which entities the vehicles' rules read
 	if ha != nil {
 		go installCards(ctx, ha)
 	}

@@ -47,6 +47,8 @@ after an HA restart they come back on the next update, within 5 minutes.
 | `sensor.moonpebble_<p>_place_since` | arrival time (timestamp) |
 | `binary_sensor.moonpebble_<p>_moving` | on a trip right now |
 | `sensor.moonpebble_<p>_travel_mode` | `stationary` / `walking` / `cycling` / `driving` / `flying` (enum) |
+| `sensor.moonpebble_<p>_vehicle` | the vehicle they are in by its signal, or `none`. Attributes `vehicle_id`, `name`, `kind`, `mode`, `make`, `model`, `year`, `color`, `role`, `since`, `signal`, `value`, `strong`, `moving`. Only once a [vehicle](Vehicles.md) is set up |
+| `binary_sensor.moonpebble_<p>_in_vehicle` | in a vehicle right now, moving or not. Only once a vehicle is set up |
 | `sensor.moonpebble_<p>_distance_today`, `_distance_month` | distance (`total_increasing`, km or mi) |
 | `sensor.moonpebble_<p>_visits_today`, `_trips_today`, `_moving_time_today` | today's counts |
 | `sensor.moonpebble_<p>_last_seen` | last location fix |
@@ -67,6 +69,26 @@ recorder:
       - sensor.moonpebble_*_timeline
 ```
 
+### Vehicles
+
+Each [vehicle](Vehicles.md) gets a **device** of its own ("Moonpebble Highlander") with MQTT discovery. Switch it
+off per vehicle in *Settings → Vehicles → In Home Assistant*, and its entities are removed from Home
+Assistant (archiving or deleting the vehicle does the same). The object ids use the vehicle's name when it was
+created, so renaming it later does not change them.
+
+| Entity | |
+|---|---|
+| `sensor.moonpebble_vehicle_<v>_status` | `in_use` (once it is moving, or has been connected long enough: see [When it counts as in use](Vehicles.md#when-it-counts-as-in-use)), `parked` or `unknown`. Attributes: the occupants with their seats, `since`, and where the position comes from |
+| `sensor.moonpebble_vehicle_<v>_driver` | who drives it now, or who drove it last; `unknown` when it is not known |
+| `device_tracker.moonpebble_vehicle_<v>` | where it is: the occupant's position while it is in use, otherwise where its last journey ended. Shows on HA's map and in zones |
+| `sensor.moonpebble_vehicle_<v>_distance_today`, `_distance_month`, `_distance` | distance driven (`total`, km or mi). Two people in one car count once; legs in different vehicles count separately |
+| `sensor.moonpebble_vehicle_<v>_last_used` | when it last arrived somewhere (timestamp) |
+
+Every one of them carries `vehicle_id` and `metric`, which is how the cards find them under any name.
+With MQTT the tracker is a real device tracker; **without MQTT** it is written as a plain state and HA keeps
+it only until the next restart, like the rest of the REST entities, so it may not appear in HA's zones.
+A vehicle only has a position once one of its journeys has been seen (Moonpebble looks back up to 60 days).
+
 ### Events
 
 `moonpebble_arrived` and `moonpebble_departed` fire when someone's place changes. The data
@@ -79,6 +101,34 @@ default), and `arrived` carries the real arrival time.
 
 Trigger on a whole group instead of one place with `event_data: { group: Work }`: both offices
 fire it, and `place` says which.
+
+**Vehicle events** fire for vehicles with *Events for automations* on:
+
+- `moonpebble_vehicle_entered`: a person got in. Fires once the connection counts as a drive (it is moving, or has held for the vehicle's *When it counts as in use* time), not for a brief connection.
+- `moonpebble_vehicle_left`: they got out. Fires only after the signal has stayed gone for 2 minutes, so a
+  phone call that drops CarPlay for 30 seconds fires nothing.
+- `moonpebble_vehicle_trip_ended`: a journey in the vehicle ended. It fires about when `moonpebble_arrived` does,
+  once the person has stayed at the destination for the minimum stay (10 minutes by default), and carries the
+  journey's figures.
+
+All three carry `person`, `name`, `vehicle`, `vehicle_id`, `kind`, `seat`, `signal`, `value`, `latitude` and
+`longitude`. `trip_ended` adds `from_place`, `to_place`, `distance` (in your unit, with `unit`), `distance_m`,
+`duration_min`, `max_speed`, `started`, `ended` and `mode`. Moonpebble learns who is already in a vehicle the first time
+it looks, and fires nothing for that.
+
+These are not a garage door: they follow a phone's signal and the stay at the destination, so expect them a
+few minutes after the fact for arrivals. Use the zone or the Wi-Fi for anything that must happen the moment
+you reach the driveway.
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: moonpebble_vehicle_trip_ended
+    event_data: { vehicle: Highlander }
+actions:
+  - action: notify.mobile_app_phone
+    data: { message: "{{ trigger.event.data.name }} drove {{ trigger.event.data.distance }} {{ trigger.event.data.unit }} to {{ trigger.event.data.to_place }}" }
+```
 
 ```yaml
 triggers:
@@ -114,11 +164,12 @@ French, Spanish, Dutch), 12/24-hour clock, time zone and units.
 
 | Card | Shows |
 |---|---|
-| `custom:moonpebble-person-card` | One person. A status ring on their picture (green at a place, pulsing while traveling, gray when silent), where they are and since when, battery, and a live trip banner. Today's distance / visits / trips / moving time (or this month). A **day bar** of where the hours went, their route on HA's map, and the day's timeline with the current stop marked *now*. Tapping the header opens the person's more-info. |
-| `custom:moonpebble-people-card` | Everyone at a glance, as a list (with a tiny route) or a grid: who is where, since when, how far today, and a home / away summary. |
+| `custom:moonpebble-person-card` | One person. A status ring on their picture (green at a place, pulsing while traveling, gray when silent), where they are and since when, battery, and a live trip banner that names the vehicle (*Driving · Highlander*), and the vehicle of each journey in the timeline. Today's distance / visits / trips / moving time (or this month). A **day bar** of where the hours went, their route on HA's map, and the day's timeline with the current stop marked *now*. Tapping the header opens the person's more-info. |
+| `custom:moonpebble-people-card` | Everyone at a glance, as a list (with a tiny route) or a grid: who is where, since when, how far today, a small vehicle icon beside anyone in one, and a home / away summary. |
 | `custom:moonpebble-day-card` | The household's day as 24-hour strips, like HA's history graphs: where each person was and when, with a marker for now. Hover or tab through a block for place, times and duration. |
 | `custom:moonpebble-activity-card` | Distance, time moving, visits or trips per day, for 7, 14 or 30 days, with totals and daily averages. Beyond 7 days it asks HA's long-term statistics for the distance sensors. |
 | `custom:moonpebble-map-card` | Everyone's routes today on one map, colored per person, with stops, a legend that toggles people on and off, and a button that fits everything. |
+| `custom:moonpebble-vehicle-card` | One vehicle: its icon and name, in use or parked, who is driving (or drove it last), where it is or was left, a pin on HA's map, and distance today, this month and all time. Choose the vehicle in the visual editor (it lists the vehicles that have a device), or set `vehicle:` to its device tracker or any of its sensors. |
 | `custom:moonpebble-status-card` | How Moonpebble is doing: points stored, people, named places, last import, addresses waiting, who has gone quiet, and refresh / import-history buttons. |
 
 ```yaml

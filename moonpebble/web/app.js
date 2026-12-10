@@ -4,7 +4,7 @@ import * as maplibregl from "./vendor/maplibre-gl.mjs"
 import {
   $, $$, esc, api, store, toast, icon, S, currentUser, userParam, fmt, setupFormatters,
   hm, ymdOf, utcDate, addDays, durShort, dist, speed, unit, toLocalInput, dayBounds, zonedDate, hmInput, minutesOfDay, attempt, pointSpeed, loader, avatar, haversine,
-  applyChrome, localChip, localNote, groupColor, MODES, mode, modeVar, modeColor, isMi, speedUnit, kmhToUnit, len, altitude, lenFromM, lenToM,
+  applyChrome, localChip, localNote, groupColor, MODES, mode, modeFor, modeVar, modeColor, isMi, speedUnit, kmhToUnit, len, altitude, lenFromM, lenToM,
 } from "./util.js"
 import { initHAStatus, paintHAIcon } from "./hastatus.js"
 import { openPlaceEditor } from "./placeedit.js"
@@ -13,6 +13,7 @@ import { createReplay } from "./replay.js"
 import { renderTrips, renderStats, leaveViews } from "./views.js"
 import { renderPlace } from "./placepage.js"
 import { renderSettingsPage } from "./settings.js"
+import { vehicleChoices } from "./vehicles.js"
 import { noteDialog } from "./notes.js"
 import { initTheme, setThemeMode, themeMode, DARK } from "./theme.js"
 import { getMapStyle, POI_GROUPS } from "./basemap/style_manager.js"
@@ -1281,17 +1282,18 @@ function visitRow(e, i) {
   </li>`
 }
 function journeyRow(e, i) {
-  const m = mode(e.mode)
+  const m = modeFor(e.mode, e.vehicle?.role)
   const moving = movingSeconds(e)
   const span = e.end - e.start
   const duration = moving > 0 && moving < span * 0.8 ? `${durShort(moving)} moving` : durShort(span)
   return `<div class="timeline-entry timeline-entry--journey" style="--tl-leg-extra: ${legExtra(span)}px" data-idx="${i}"
       data-entry-type="journey" data-started-at="${e.start}" data-ended-at="${e.end}">
-    <div class="journey-leg cursor-pointer" data-leg="${i}" tabindex="0" role="button" aria-expanded="false" aria-label="${esc(m.label)}${e.distance_m > 0 ? `, ${dist(e.distance_m)}` : ""}, ${hm(e.start)}: show the track">
+    <div class="journey-leg cursor-pointer" data-leg="${i}" tabindex="0" role="button" aria-expanded="false" aria-label="${esc(m.verb[0].toUpperCase() + m.verb.slice(1))}${e.distance_m > 0 ? `, ${dist(e.distance_m)}` : ""}, ${hm(e.start)}: show the track">
       <div class="journey-leg__time">${hm(e.start)}</div>
       <div class="journey-leg__rail-col" aria-hidden="true"></div>
       <div class="journey-leg__summary">
         <span class="journey-leg__verb">${esc(m.verb)}</span>
+        ${e.vehicle ? `<span class="journey-leg__sep">·</span><span class="journey-leg__vehicle" title="${esc(e.vehicle.display)}${e.vehicle.role ? ` (${esc(e.vehicle.role)})` : ""}">${icon(vehicleIcon(e.vehicle), "w-3 h-3 journey-leg__vehicle-icon")} ${esc(e.vehicle.name)}</span>` : ""}
         ${e.distance_m > 0 ? `<span class="journey-leg__sep">·</span><span>${dist(e.distance_m)}</span>` : ""}
         <span class="journey-leg__sep">·</span><span>${duration}</span>
         ${localChip(e.start, e.tz, "left ") + (e.tz_end ? localChip(e.end, e.tz_end, "arrived ") : "")}
@@ -1575,6 +1577,7 @@ async function review(status, entries, { silent } = {}) {
 }
 // Reload what the timeline shows after an edit, keeping its place.
 async function refreshTimeline() {
+  loadVehicles()
   if (S.panel !== "timeline") return loadPeriod(false)
   if (periodIsDay()) return selectDay(S.day, false)
   const open = S.day
@@ -1823,6 +1826,84 @@ function displayLegs(e) {
   }
   return { items, spans, segs }
 }
+// ---- vehicles on a journey (vehicles.go): which one, why, and correcting it
+let VEH = { list: [], names: {} }
+const loadVehicles = () => vehicleChoices().then((c) => { VEH = c })
+loadVehicles()
+const OTHER_VEHICLE = -1
+// The app draws a vehicle as its mode: a car for anything driven (and for a vehicle with no mode), a bike, a ship, a bus.
+const vehicleIcon = (v) => ({ cycling: "bike", motorcycle: "bike", boat: "ship", bus: "bus" })[v?.mode] || "car"
+const vehName = (id) => (id === OTHER_VEHICLE ? "Another vehicle" : VEH.names[id] || "A vehicle")
+const SEAT_NAMES = { driver: "Driver", passenger: "Passenger", "": "Not sure" }
+// A leg's vehicle choice as the picker holds it: "auto" (Detected), a vehicle's id, -1 (another vehicle), 0 (not in one).
+const legChoice = (seg) => (seg.vehicle_from === "corrected" ? String(seg.vehicle || 0) : "auto")
+function vehicleSelect(seg, cls = "segment-leg__select") {
+  const cur = legChoice(seg)
+  const detected = seg.vehicle && seg.vehicle_from !== "corrected" ? `Detected: ${vehName(seg.vehicle)}` : "Detected"
+  const opts = [["auto", detected], ...VEH.list.map((v) => [String(v.id), v.display]), [String(OTHER_VEHICLE), "Another vehicle"], ["0", "Not in a vehicle"]]
+  // A vehicle that is archived or gone is still what the leg says: keep it selectable so the picker does not lie.
+  if (/^\d+$/.test(cur) && cur !== "0" && !opts.some(([v]) => v === cur)) opts.splice(1, 0, [cur, vehName(Number(cur))])
+  return `<select class="${cls}" data-setvehicle="${seg.start}:${seg.end}" aria-label="Vehicle, currently ${esc(vehicleLabel(seg))}">
+    ${opts.map(([v, t]) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(t)}</option>`).join("")}
+  </select>`
+}
+const vehicleLabel = (seg) => (seg.vehicle ? vehName(seg.vehicle) : seg.vehicle_from === "corrected" ? "Not in a vehicle" : "No vehicle")
+function seatSelect(seg, cls = "segment-leg__select") {
+  const cur = seg.vehicle_role || ""
+  return `<select class="${cls}" data-setseat="${seg.start}:${seg.end}" data-vehicle="${seg.vehicle}" aria-label="Seat, currently ${esc(SEAT_NAMES[cur])}">
+    ${Object.entries(SEAT_NAMES).map(([v, t]) => `<option value="${v}"${v === cur ? " selected" : ""}>${esc(t)}</option>`).join("")}
+  </select>`
+}
+// Why a leg has its vehicle, in the person's words: the signal that said so, the trip it was filled in from, or them.
+// How the seat came to be what it is, in words: the user's own rules are numbered as in Settings → Vehicles.
+function seatWhy(seg) {
+  const w = seg.vehicle_seat_why || ""
+  const driver = seg.vehicle_role === "driver"
+  if (w === "signal") return "the seat comes from the signal"
+  if (w.startsWith("rule:")) return `the seat comes from your rule ${w.slice(5)}`
+  if (w === "strong") return driver ? "theirs was the strong connection" : "someone else had the strong connection"
+  if (w === "usually") return driver ? "they usually drive it" : "someone who usually drives it was along"
+  if (w === "alone") return driver ? "alone in it, and they usually drive it" : "alone in it, and they usually ride"
+  if (w === "unsure") return "nothing says who was driving"
+  if (w === "off") return "no rule fits, and guessing is off"
+  return ""
+}
+function vehicleWhy(seg) {
+  const seat = seg.vehicle_role ? ` · ${seg.vehicle_role}` : ""
+  const sw = seatWhy(seg)
+  const seatNote = sw && seg.vehicle_from !== "corrected" ? `<br>Seat: ${esc(sw)}` : ""
+  if (seg.vehicle_from === "corrected") return seg.vehicle ? `${esc(vehName(seg.vehicle))}${seat} · you set this` : "Not in a vehicle · you set this"
+  if (seg.vehicle && seg.vehicle_from === "fill") return `${esc(vehName(seg.vehicle))}${seat} · filled in: same trip as the next leg${seatNote}`
+  if (seg.vehicle) {
+    const [entity, value] = (seg.vehicle_signal || "").split(" = ")
+    return `${esc(vehName(seg.vehicle))}${seat}${entity ? ` · from <code>${esc(entity)}</code>${value ? ` = <code>${esc(value)}</code>` : ""}` : ""}${seatNote}`
+  }
+  return seg.vehicle_note ? esc(seg.vehicle_note) : ""
+}
+// The journey-level pickers: they apply to every leg that is not walking, running or stopped.
+const VEHICLE_FREE = new Set(["walking", "running", "stationary"])
+function journeyVehicleControls(e) {
+  const legs = (e.segments || []).filter((s) => !VEHICLE_FREE.has(s.mode))
+  if (!legs.length || !S.userId) return ""
+  const corrected = legs.filter((s) => s.vehicle_from === "corrected")
+  const first = corrected[0]
+  const same = corrected.length === legs.length && corrected.every((s) => s.vehicle === first.vehicle)
+  const cur = !corrected.length ? "auto" : same ? String(first.vehicle) : "mixed"
+  const seat = same && first.vehicle ? first.vehicle_role || "" : ""
+  const opts = [["auto", "Detected"], ...VEH.list.map((v) => [String(v.id), v.display]), [String(OTHER_VEHICLE), "Another vehicle"], ["0", "Not in a vehicle"]]
+  if (cur === "mixed") opts.push(["mixed", "Different for different legs"])
+  else if (/^\d+$/.test(cur) && cur !== "0" && !opts.some(([v]) => v === cur)) opts.splice(1, 0, [cur, vehName(Number(cur))])
+  return `<div class="track-info-vehicle">
+    <label class="track-info-vehicle__field"><span class="track-info-stats__label">Vehicle</span>
+      <select class="select select-xs select-bordered" data-journeyvehicle="${e.start}:${e.end}" aria-label="Vehicle for this journey">
+        ${opts.map(([v, t]) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}${v === "mixed" ? " disabled" : ""}>${esc(t)}</option>`).join("")}
+      </select></label>
+    ${same && first.vehicle ? `<label class="track-info-vehicle__field"><span class="track-info-stats__label">Seat</span>
+      <select class="select select-xs select-bordered" data-journeyseat="${e.start}:${e.end}" aria-label="Seat for this journey">
+        ${Object.entries(SEAT_NAMES).map(([v, t]) => `<option value="${v}"${v === seat ? " selected" : ""}>${esc(t)}</option>`).join("")}
+      </select></label>` : ""}
+  </div>`
+}
 const EDIT_MODES = ["unknown", "stationary", "walking", "running", "cycling", "driving", "bus", "train", "flying", "boat", "motorcycle"]
 const MODE_NAMES = { unknown: "Unknown", stationary: "Stationary" }
 const modeName = (m) => MODE_NAMES[m] || mode(m).label
@@ -1845,6 +1926,7 @@ function legsHTML(e) {
       ${icon(it.kind === "uncertain" ? "route" : mode(it.mode).icon, "segment-leg__icon")}
       <form class="segment-leg__form" onsubmit="return false"><label class="segment-leg__mode segment-leg__mode--editable"><span>${esc(label)}</span>${icon("chevron-down", "segment-leg__caret")}${modeSelect(it.seg, label)}</label></form>
       ${nums(it.distance, it.end - it.start)}
+      ${it.kind === "leg" && S.userId ? vehicleControls(it.seg) : ""}
     </div>`
   }).join("")
   const raw = dl.segs.map((s) => `<div class="segment-row flex items-center gap-2 py-1 text-sm" data-seg="${s.start}:${s.end}:${s.mode}">
@@ -1869,6 +1951,7 @@ function trackCard(e, idx) {
       ${e.max_kmh ? `<span><span class="track-info-stats__label">Max</span> <strong>${speed(e.max_kmh)}</strong></span>` : ""}
       <span class="track-info-mode capitalize">${esc(modeName(e.mode))}</span>
     </div>
+    ${journeyVehicleControls(e)}
     <div class="track-info-actions">
       <label class="track-info-toggle"><input type="checkbox" class="toggle toggle-xs toggle-success" data-showpts="${idx}"><span>Show points</span></label>
       <button type="button" class="btn btn-xs btn-ghost gap-1 px-2" data-replayleg="${idx}">${icon("play", "w-3 h-3")}<span>Replay</span></button>
@@ -1908,6 +1991,58 @@ function segHover(el) {
   const [a, b, m] = el.dataset.seg.split(":")
   const c = (S.dayData?.track || []).filter((p) => p[0] >= Number(a) - 1 && p[0] <= Number(b) + 1).map((p) => [p[2], p[1]])
   setData("seg-hl", { type: "FeatureCollection", features: c.length > 1 ? [{ type: "Feature", properties: { color: modeColor(m) }, geometry: { type: "LineString", coordinates: c } }] : [] })
+}
+// The vehicle and seat of one leg, each a label that is its own picker (like the mode's), and why it is what it is.
+function vehicleControls(seg) {
+  const why = vehicleWhy(seg)
+  const label = vehicleLabel(seg)
+  return `<span class="segment-leg__vehicle">${seg.vehicle ? icon(vehicleIcon(VEH.list.find((v) => v.id === seg.vehicle)), "segment-leg__vehicle-icon") : ""}
+    <form class="segment-leg__form" onsubmit="return false"><label class="segment-leg__mode segment-leg__mode--editable segment-leg__mode--vehicle"><span>${esc(label)}</span>${icon("chevron-down", "segment-leg__caret")}${vehicleSelect(seg)}</label>
+    ${seg.vehicle ? `<label class="segment-leg__mode segment-leg__mode--editable segment-leg__mode--vehicle"><span>${esc(SEAT_NAMES[seg.vehicle_role || ""].toLowerCase())}</span>${icon("chevron-down", "segment-leg__caret")}${seatSelect(seg)}</label>` : ""}</form></span>
+    ${why || seg.vehicle_note ? `<span class="segment-leg__why">${why || ""}${seg.vehicle_note && why ? `<br>${esc(seg.vehicle_note)}` : ""}</span>` : ""}`
+}
+// Saves a vehicle correction for [start, end] and keeps the journey open, as a mode correction does.
+async function saveVehicle(el, ranges, vehicle, role, doneText) {
+  try {
+    for (const [start, end] of ranges) await api("api/vehicles/override", { method: "POST", body: { user: S.userId, start, end, vehicle, role } })
+    dayCacheC.clear()
+    const open = el.closest(".timeline-entry")?.dataset.startedAt
+    await refreshTimeline()
+    const again = open && $(`#timeline-feed-frame .timeline-entry--journey[data-started-at="${open}"] .journey-leg`)
+    if (again) toggleLeg(again)
+    toast(doneText, "success")
+  } catch (err) { toast(err.message, "error") }
+}
+const choiceValue = (v) => (v === "auto" ? "auto" : Number(v))
+function choiceText(v) { return v === "auto" ? "Back to the detected vehicle" : v === "0" ? "Marked as not in a vehicle" : `Marked as ${vehName(Number(v))}` }
+async function setSegmentVehicle(sel) {
+  const [start, end] = sel.dataset.setvehicle.split(":").map(Number)
+  const seg = (S.dayData.entries.flatMap((e) => e.segments || [])).find((s) => s.start === start && s.end === end)
+  // Keep the seat the leg had when it stays in a vehicle.
+  const role = sel.value !== "auto" && sel.value !== "0" ? seg?.vehicle_role || "" : ""
+  return saveVehicle(sel, [[start, end]], choiceValue(sel.value), role, choiceText(sel.value))
+}
+async function setSegmentSeat(sel) {
+  const [start, end] = sel.dataset.setseat.split(":").map(Number)
+  return saveVehicle(sel, [[start, end]], Number(sel.dataset.vehicle), sel.value, `Seat: ${SEAT_NAMES[sel.value].toLowerCase()}`)
+}
+// For the journey as a whole: every leg that is not walking, running or stopped gets it.
+function journeyLegRanges(sel, attr) {
+  const [start, end] = sel.dataset[attr].split(":").map(Number)
+  const e = S.dayData.entries.find((x) => x.kind === "move" && x.start === start && x.end === end)
+  return { start, end, legs: (e?.segments || []).filter((s) => !VEHICLE_FREE.has(s.mode)) }
+}
+async function setJourneyVehicle(sel) {
+  const { start, end, legs } = journeyLegRanges(sel, "journeyvehicle")
+  if (sel.value === "auto") return saveVehicle(sel, [[start, end]], "auto", "", choiceText("auto"))
+  const seat = sel.value === "0" ? "" : legs.find((s) => s.vehicle_from === "corrected")?.vehicle_role || ""
+  return saveVehicle(sel, legs.map((s) => [s.start, s.end]), choiceValue(sel.value), seat, choiceText(sel.value))
+}
+async function setJourneySeat(sel) {
+  const { legs } = journeyLegRanges(sel, "journeyseat")
+  const vehicle = legs.find((s) => s.vehicle_from === "corrected")?.vehicle
+  if (vehicle == null) return
+  return saveVehicle(sel, legs.map((s) => [s.start, s.end]), vehicle, sel.value, `Seat: ${SEAT_NAMES[sel.value].toLowerCase()}`)
 }
 async function setSegmentMode(sel) {
   const [start, end] = sel.dataset.setmode.split(":").map(Number)
@@ -2703,6 +2838,10 @@ function bind() {
   })
   tl.addEventListener("change", (e) => {
     if (e.target.matches("[data-setmode]")) return setSegmentMode(e.target)
+    if (e.target.matches("[data-setvehicle]")) return setSegmentVehicle(e.target)
+    if (e.target.matches("[data-setseat]")) return setSegmentSeat(e.target)
+    if (e.target.matches("[data-journeyvehicle]")) return setJourneyVehicle(e.target)
+    if (e.target.matches("[data-journeyseat]")) return setJourneySeat(e.target)
     const sp = e.target.closest("[data-showpts]")
     if (sp) {
       const x = S.dayData.entries[Number(sp.dataset.showpts)]

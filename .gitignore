@@ -18,3 +18,19 @@ docs/screenshots/*.webp
 
 # Local tooling (not part of releases)
 /tools/
+
+# ---- PERSONAL DATA: must never reach GitHub ----
+# Local dev data (location history database etc.) lives in data/live/
+/data/
+/moonpebble-live/
+# Databases and their SQLite sidecar files, wherever they are
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+# Add-on options file (can hold personal settings)
+options.json

@@ -32,7 +32,7 @@ import (
 const backupMarker = "moonpebble-backup.json"
 
 // Tables carried in a backup, in restore order. Points travel as GeoJSON.
-var backupTables = []string{"users", "user_sources", "places", "imports", "visit_reviews", "mode_overrides", "trips", "zone_groups", "notes", "settings"}
+var backupTables = []string{"users", "user_sources", "places", "imports", "visit_reviews", "mode_overrides", "trips", "zone_groups", "notes", "settings", "vehicles", "vehicle_rules", "vehicle_signals", "vehicle_overrides", "vehicle_people", "vehicle_seat_rules"}
 
 type backupFile struct {
 	Format  string                      `json:"format"` // "moonpebble-backup"
@@ -378,6 +378,7 @@ func (s *Server) restoreBackup(zpath string) (ImportResult, error) {
 		if err := tx.Commit(); err != nil {
 			return res, err
 		}
+		s.syncVehicles() // the restored vehicles, and the entities their rules read
 	}
 	in, err := s.st.NewInserter()
 	if err != nil {
@@ -892,6 +893,117 @@ func restoreTables(tx *sql.Tx, tables map[string][]map[string]any) (int64, error
 		}
 		id, _ := rowInt(row["id"])
 		if _, err := insert("imports", row, id > 0 && idFree("imports", id)); err != nil {
+			return 0, err
+		}
+	}
+	// Vehicles: one of the same name is the same vehicle. Their rules follow the people and vehicles as restored,
+	// and the signals are kept once per entity and time.
+	vmap := map[int64]int64{}
+	for _, row := range tables["vehicles"] {
+		oid, ok := rowInt(row["id"])
+		if !ok {
+			continue
+		}
+		var lid int64
+		if tx.QueryRow(`SELECT id FROM vehicles WHERE name = ? COLLATE NOCASE ORDER BY id = ? DESC LIMIT 1`, rowStr(row["name"]), oid).Scan(&lid) == nil {
+			vmap[oid] = lid
+			continue
+		}
+		fresh := make(map[string]any, len(row))
+		for k, v := range row {
+			fresh[k] = v
+		}
+		delete(fresh, "slug") // the entities' names are made here, so two installs' vehicles never collide
+		nid, err := insert("vehicles", fresh, idFree("vehicles", oid))
+		if err != nil {
+			return 0, err
+		}
+		if nid != 0 {
+			vmap[oid] = nid
+		}
+	}
+	for _, row := range tables["vehicle_rules"] {
+		r, ok := mapUser(row)
+		if !ok {
+			continue
+		}
+		ov, _ := rowInt(r["vehicle_id"])
+		nv, ok := vmap[ov]
+		if !ok {
+			continue
+		}
+		r["vehicle_id"] = nv
+		var one int
+		if tx.QueryRow(`SELECT 1 FROM vehicle_rules WHERE vehicle_id = ? AND user_id = ? AND entity = ? AND attribute = ? AND matcher = ? AND value = ?`,
+			r["vehicle_id"], r["user_id"], r["entity"], r["attribute"], r["matcher"], r["value"]).Scan(&one) == nil {
+			continue
+		}
+		if _, err := insert("vehicle_rules", r, false); err != nil {
+			return 0, err
+		}
+	}
+	for _, row := range tables["vehicle_signals"] {
+		if _, err := insert("vehicle_signals", row, false); err != nil {
+			return 0, err
+		}
+	}
+	// Corrections of which vehicle a journey was in, and who usually drives what.
+	for _, row := range tables["vehicle_overrides"] {
+		r, ok := mapUser(row)
+		if !ok || r["user_id"] == nil {
+			continue
+		}
+		if ov, _ := rowInt(r["vehicle_id"]); ov > 0 {
+			nv, ok := vmap[ov]
+			if !ok {
+				nv = otherVehicleID // a vehicle that was not restored: another vehicle, as when one is deleted
+			}
+			r["vehicle_id"] = nv
+		}
+		var one int
+		if tx.QueryRow(`SELECT 1 FROM vehicle_overrides WHERE user_id = ? AND start = ? AND end = ? AND vehicle_id = ? AND role = ?`,
+			r["user_id"], r["start"], r["end"], r["vehicle_id"], r["role"]).Scan(&one) == nil {
+			continue
+		}
+		if _, err := insert("vehicle_overrides", r, false); err != nil {
+			return 0, err
+		}
+	}
+	for _, row := range tables["vehicle_people"] {
+		r, ok := mapUser(row)
+		if !ok {
+			continue
+		}
+		ov, _ := rowInt(r["vehicle_id"])
+		nv, ok := vmap[ov]
+		if !ok {
+			continue
+		}
+		r["vehicle_id"] = nv
+		if _, err := insert("vehicle_people", r, false); err != nil {
+			return 0, err
+		}
+	}
+	// The seat rules of a vehicle: about people who must have been restored too (anyone, 0, always is).
+	for _, row := range tables["vehicle_seat_rules"] {
+		r, ok := mapUser(row)
+		if !ok {
+			continue
+		}
+		ov, _ := rowInt(r["vehicle_id"])
+		nv, ok := vmap[ov]
+		if !ok {
+			continue
+		}
+		r["vehicle_id"] = nv
+		if w, _ := rowInt(r["with_user"]); w != 0 {
+			nw, ok := umap[w]
+			if !ok {
+				continue
+			}
+			r["with_user"] = nw
+		}
+		if _, err := insert("vehicle_seat_rules", r, false); err != nil {
 			return 0, err
 		}
 	}

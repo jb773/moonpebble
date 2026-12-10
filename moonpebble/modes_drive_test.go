@@ -55,7 +55,7 @@ func TestBikeHintKeepsCyclingNextToADrive(t *testing.T) {
 		{Mode: "driving", Start: pts[0].TS, End: pts[2].TS, DistanceM: 7600},
 		{Mode: "stationary", Start: pts[3].TS, End: pts[6].TS},
 		{Mode: "cycling", Start: pts[7].TS, End: pts[14].TS, DistanceM: 1700},
-	})
+	}, nil)
 	if segs[len(segs)-1].Mode != "cycling" {
 		t.Errorf("hinted bike ride relabeled: %+v", segs)
 	}
@@ -64,7 +64,7 @@ func TestBikeHintKeepsCyclingNextToADrive(t *testing.T) {
 		{Mode: "driving", Start: pts[0].TS, End: pts[2].TS, DistanceM: 7600},
 		{Mode: "stationary", Start: pts[3].TS, End: pts[6].TS},
 		{Mode: "cycling", Start: pts[7].TS, End: pts[14].TS, DistanceM: 1700},
-	})
+	}, nil)
 	if segs[len(segs)-1].Mode != "driving" {
 		t.Errorf("cycling after a stop in a drive kept: %+v", segs)
 	}
@@ -72,7 +72,7 @@ func TestBikeHintKeepsCyclingNextToADrive(t *testing.T) {
 	segs = vehicleContinuity(nil, []Segment{
 		{Mode: "driving", Start: 0, End: 300, DistanceM: 2000},
 		{Mode: "cycling", Start: 300, End: 3000, DistanceM: 15000},
-	})
+	}, nil)
 	if segs[1].Mode != "cycling" {
 		t.Errorf("long ride relabeled: %+v", segs)
 	}

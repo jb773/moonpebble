@@ -5,6 +5,7 @@
 //   custom:moonpebble-day-card       the household's day as 24-hour strips, like HA's history
 //   custom:moonpebble-activity-card  distance (or time moving, visits, trips) per day, per person
 //   custom:moonpebble-map-card       everyone's routes today on one map, with person toggles
+//   custom:moonpebble-vehicle-card   one vehicle: in use or parked, who drives it, a map pin, distances
 //   custom:moonpebble-status-card    how Moonpebble itself is doing, with refresh / backfill buttons
 //
 //   strategy: { type: custom:moonpebble }   a complete dashboard, kept up to date as people change
@@ -16,7 +17,7 @@
 //
 // Nothing is hard-wired to entity ids: people are found by what the sensor
 // says it is, so renamed entities keep working.
-const VERSION = "0.5.0"
+const VERSION = "0.6.0"
 
 // ------------------------------------------------------------------ strings
 const STRINGS = {
@@ -38,6 +39,9 @@ const STRINGS = {
     m_boat: "On a boat", m_motorcycle: "Riding", m_flying: "Flying", m_unknown: "On the move", m_stationary: "Stopped",
     v_walking: "Walked", v_running: "Ran", v_cycling: "Cycled", v_driving: "Drove", v_bus: "Took the bus", v_train: "Took the train",
     v_boat: "Sailed", v_motorcycle: "Rode", v_flying: "Flew", v_unknown: "Traveled", v_stationary: "Waited",
+    m_passenger: "Riding", v_passenger: "Rode along",
+    veh_in_use: "In use", veh_parked: "Parked", veh_unknown: "Unknown", driven_by: "Driven by {name}", last_driven_by: "Last driven by {name}", no_driver: "No driver recorded", last_used: "Last used {t}", no_use: "Not used yet", all_time: "All time", away: "Away", in_vehicle: "In {name}", vehicles: "Vehicles",
+    vehicle_not_found: "{entity} was not found. Is the vehicle's Home Assistant device switched on in Moonpebble?", no_vehicles: "No Moonpebble vehicles found yet. Switch on the Home Assistant device for a vehicle in Moonpebble.",
   },
   de: {
     at_home: "Zu Hause", wifi: "WLAN", no_wifi: "Nicht verbunden", charging: "Lädt", from_home_short: "von zu Hause", coords: "Koordinaten", from_home: "{d} von zu Hause", open_in: "In {app} öffnen", center: "Auf {name} zentrieren", accuracy: "± {d}",
@@ -57,6 +61,9 @@ const STRINGS = {
     m_boat: "Auf dem Boot", m_motorcycle: "Motorrad", m_flying: "Flug", m_unknown: "Unterwegs", m_stationary: "Pause",
     v_walking: "Gelaufen", v_running: "Gerannt", v_cycling: "Rad gefahren", v_driving: "Gefahren", v_bus: "Bus genommen", v_train: "Zug genommen",
     v_boat: "Gesegelt", v_motorcycle: "Motorrad gefahren", v_flying: "Geflogen", v_unknown: "Unterwegs", v_stationary: "Gewartet",
+    m_passenger: "Mitfahrt", v_passenger: "Mitgefahren",
+    veh_in_use: "In Benutzung", veh_parked: "Geparkt", veh_unknown: "Unbekannt", driven_by: "Gefahren von {name}", last_driven_by: "Zuletzt gefahren von {name}", no_driver: "Kein Fahrer erfasst", last_used: "Zuletzt benutzt {t}", no_use: "Noch nicht benutzt", all_time: "Insgesamt", away: "Unterwegs", in_vehicle: "In {name}", vehicles: "Fahrzeuge",
+    vehicle_not_found: "{entity} wurde nicht gefunden. Ist das Home-Assistant-Gerät des Fahrzeugs in Moonpebble eingeschaltet?", no_vehicles: "Noch keine Moonpebble-Fahrzeuge gefunden. Schalte in Moonpebble das Home-Assistant-Gerät eines Fahrzeugs ein.",
   },
   fr: {
     at_home: "À la maison", wifi: "Wi-Fi", no_wifi: "Non connecté", charging: "En charge", from_home_short: "de la maison", coords: "Coordonnées", from_home: "À {d} de la maison", open_in: "Ouvrir dans {app}", center: "Centrer sur {name}", accuracy: "± {d}",
@@ -76,6 +83,9 @@ const STRINGS = {
     m_boat: "En bateau", m_motorcycle: "À moto", m_flying: "En avion", m_unknown: "En route", m_stationary: "Arrêt",
     v_walking: "Marché", v_running: "Couru", v_cycling: "Fait du vélo", v_driving: "Conduit", v_bus: "Pris le bus", v_train: "Pris le train",
     v_boat: "Navigué", v_motorcycle: "Roulé à moto", v_flying: "Volé", v_unknown: "Voyagé", v_stationary: "Attendu",
+    m_passenger: "En passager", v_passenger: "Fait en passager",
+    veh_in_use: "En service", veh_parked: "Garé", veh_unknown: "Inconnu", driven_by: "Conduit par {name}", last_driven_by: "Dernier conducteur : {name}", no_driver: "Aucun conducteur enregistré", last_used: "Dernière utilisation {t}", no_use: "Pas encore utilisé", all_time: "Au total", away: "Absent", in_vehicle: "Dans {name}", vehicles: "Véhicules",
+    vehicle_not_found: "{entity} est introuvable. L'appareil Home Assistant du véhicule est-il activé dans Moonpebble ?", no_vehicles: "Aucun véhicule Moonpebble trouvé. Activez l'appareil Home Assistant d'un véhicule dans Moonpebble.",
   },
   es: {
     at_home: "En casa", wifi: "Wi-Fi", no_wifi: "Sin conexión", charging: "Cargando", from_home_short: "de casa", coords: "Coordenadas", from_home: "A {d} de casa", open_in: "Abrir en {app}", center: "Centrar en {name}", accuracy: "± {d}",
@@ -95,6 +105,9 @@ const STRINGS = {
     m_boat: "En barco", m_motorcycle: "En moto", m_flying: "Volando", m_unknown: "En ruta", m_stationary: "Parada",
     v_walking: "Caminó", v_running: "Corrió", v_cycling: "Fue en bici", v_driving: "Condujo", v_bus: "Cogió el autobús", v_train: "Cogió el tren",
     v_boat: "Navegó", v_motorcycle: "Fue en moto", v_flying: "Voló", v_unknown: "Viajó", v_stationary: "Esperó",
+    m_passenger: "De pasajero", v_passenger: "Fue de pasajero",
+    veh_in_use: "En uso", veh_parked: "Aparcado", veh_unknown: "Desconocido", driven_by: "Conduce {name}", last_driven_by: "Último conductor: {name}", no_driver: "Sin conductor registrado", last_used: "Último uso {t}", no_use: "Aún sin usar", all_time: "En total", away: "Fuera", in_vehicle: "En {name}", vehicles: "Vehículos",
+    vehicle_not_found: "No se encontró {entity}. ¿Está activado el dispositivo de Home Assistant del vehículo en Moonpebble?", no_vehicles: "Aún no hay vehículos de Moonpebble. Activa el dispositivo de Home Assistant de un vehículo en Moonpebble.",
   },
   nl: {
     at_home: "Thuis", wifi: "Wifi", no_wifi: "Niet verbonden", charging: "Laadt op", from_home_short: "van huis", coords: "Coördinaten", from_home: "{d} van huis", open_in: "Openen in {app}", center: "Centreren op {name}", accuracy: "± {d}",
@@ -114,6 +127,9 @@ const STRINGS = {
     m_boat: "Op de boot", m_motorcycle: "Motorrijden", m_flying: "Vliegend", m_unknown: "Onderweg", m_stationary: "Gestopt",
     v_walking: "Gelopen", v_running: "Gerend", v_cycling: "Gefietst", v_driving: "Gereden", v_bus: "De bus genomen", v_train: "De trein genomen",
     v_boat: "Gevaren", v_motorcycle: "Motor gereden", v_flying: "Gevlogen", v_unknown: "Gereisd", v_stationary: "Gewacht",
+    m_passenger: "Meerijden", v_passenger: "Meegereden",
+    veh_in_use: "In gebruik", veh_parked: "Geparkeerd", veh_unknown: "Onbekend", driven_by: "Bestuurd door {name}", last_driven_by: "Laatst bestuurd door {name}", no_driver: "Geen bestuurder vastgelegd", last_used: "Laatst gebruikt {t}", no_use: "Nog niet gebruikt", all_time: "Totaal", away: "Weg", in_vehicle: "In {name}", vehicles: "Voertuigen",
+    vehicle_not_found: "{entity} is niet gevonden. Staat het Home Assistant-apparaat van het voertuig aan in Moonpebble?", no_vehicles: "Nog geen Moonpebble-voertuigen gevonden. Zet in Moonpebble het Home Assistant-apparaat van een voertuig aan.",
   },
 }
 
@@ -354,9 +370,13 @@ const MAP_APPS = {
 }
 
 // The one-line "where" of a person: icon, text, color.
+// The word for a journey's mode: in a car, a passenger rides along, they do not drive. prefix is m (now) or v (done).
+const modeWord = (t, prefix, mode, seat) => t(mode === "driving" && seat === "passenger" ? `${prefix}_passenger` : `${prefix}_${modeKey(mode)}`)
+// Their seat in what they are doing now: the vehicle of the journey that is under way.
+const seatNow = (p) => [...p.entries].reverse().find((e) => e.k === "move")?.vs || ""
 function whereOf(hass, p, t, f) {
   const a = p.a
-  if (a.moving) return { icon: modeIcon(a.mode), color: modeColor(a.mode, p.dark), text: t(`m_${modeKey(a.mode)}`), strong: true, moving: true }
+  if (a.moving) return { icon: modeIcon(a.mode), color: modeColor(a.mode, p.dark), text: modeWord(t, "m", a.mode, seatNow(p)), strong: true, moving: true }
   if (a.place && a.place !== "Unknown") {
     const since = a.place_since ? sinceText(t, f, new Date(a.place_since).getTime()) : ""
     return { icon: placeIcon(hass, a.place, a.place_kind), color: placeColor(hass, a.place, a.place_kind), text: a.place, since, strong: true }
@@ -862,6 +882,9 @@ class MoonpebblePersonCard extends BcCard {
     .n { font-size: .93em; font-weight: 500; color: var(--primary-text-color); line-height: 20px; overflow-wrap: anywhere; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .n em { font-style: normal; font-size: .72em; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--c); }
     li.move .n { font-weight: 400; font-size: .85em; color: var(--secondary-text-color); }
+    .n .veh { display: inline-flex; align-items: center; gap: 3px; font-size: .92em; }
+    .n .veh::before { content: "·"; margin-right: 3px; }
+    .n .veh ha-icon { --mdc-icon-size: 14px; display: flex; }
     .d { font-size: .78em; color: var(--secondary-text-color); line-height: 20px; white-space: nowrap; }
     .more { padding: 0 16px 4px 82px; font-size: .78em; color: var(--secondary-text-color); }
     .empty { padding: 8px 16px 16px; }
@@ -924,7 +947,7 @@ class MoonpebblePersonCard extends BcCard {
       const fresh = tr && Date.now() - Date.parse(tr.last_updated) < 3 * 60 * 1000 && Number.isFinite(+tr.attributes.speed) && +tr.attributes.speed > 0.5
       const ms = fresh ? +tr.attributes.speed : leg && nowS - leg.s > 60 && leg.d > 100 ? leg.d / (nowS - leg.s) : null
       const speed = ms != null ? (p.unit === "mi" ? `${f.num(ms * 2.236936, 0)} mph` : `${f.num(ms * 3.6, 0)} km/h`) : ""
-      const bits = [speed, leg ? t("since", { time: f.time.format(new Date(leg.s * 1000)) }) : "", leg && leg.d > 0 ? distance(f, leg.d, p.unit) : ""].filter(Boolean)
+      const bits = [a.vehicle || "", speed, leg ? t("since", { time: f.time.format(new Date(leg.s * 1000)) }) : "", leg && leg.d > 0 ? distance(f, leg.d, p.unit) : ""].filter(Boolean)
       this.set("trip", `<div class="trip" style="--c:${w.color}" role="status"><ha-icon icon="${w.icon}"></ha-icon><b>${esc(w.text)}</b>${bits.map((x) => `<span>${esc(x)}</span>`).join("")}</div>`)
     } else this.set("trip", "")
     if (cfg.show_location) this.set("loc", this._location(hass, t, f, p, pos))
@@ -963,7 +986,7 @@ class MoonpebblePersonCard extends BcCard {
         }
         const col = modeColor(e.t, p.dark)
         return `<li class="move" style="--c:${col}"><div class="t">${f.time.format(new Date(e.s * 1000))}</div><div><div class="mi"><ha-icon icon="${modeIcon(e.t)}"></ha-icon></div></div>
-          <div class="n">${esc(t(`v_${modeKey(e.t)}`))} ${esc(distance(f, e.d || 0, p.unit))}</div><div class="d">${dur(e.e - e.s)}</div></li>`
+          <div class="n">${esc(modeWord(t, "v", e.t, e.vs))} ${esc(distance(f, e.d || 0, p.unit))}${e.v ? `<span class="veh"><ha-icon icon="mdi:car-side"></ha-icon>${esc(e.v)}</span>` : ""}</div><div class="d">${dur(e.e - e.s)}</div></li>`
       }).join("")
       this.set("timeline", rows.length ? `${hidden > 0 ? `<div class="more">${esc(t("earlier", { n: hidden }))}</div>` : ""}<ol>${li}</ol>` : `<div class="empty">${esc(t("nothing"))}</div>`)
     }
@@ -1138,6 +1161,7 @@ class MoonpebblePeopleCard extends BcCard {
     .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; padding: 8px 12px 14px; }
     .tile { display: grid; justify-items: center; gap: 8px; text-align: center; padding: 14px 8px 12px; border-radius: 14px; background: var(--secondary-background-color); min-width: 0; }
     .tile .where { justify-content: center; max-width: 100%; }
+    .where ha-icon.veh { --mdc-icon-size: 15px; margin-left: 2px; color: var(--secondary-text-color); }
     .tile .name { max-width: 100%; }
     .tile .avatar { width: 52px; height: 52px; }
     .tile .meta { font-size: .78em; color: var(--secondary-text-color); }
@@ -1156,7 +1180,8 @@ class MoonpebblePeopleCard extends BcCard {
       const w = whereOf(hass, p, t, f), a = p.a
       const stale = p.lastSeenS != null && p.lastSeenS > 6 * 3600
       const av = `<div class="avatar ${a.moving ? "moving" : ""}" style="--c:${esc(p.color)};--ring:${stale ? "var(--disabled-text-color,#9e9e9e)" : w.color};${p.picture ? `background-image:${cssUrl(p.picture)}` : ""}">${p.picture ? "" : esc(initials(p.name))}<span class="badge"><ha-icon icon="${w.icon}"></ha-icon></span></div>`
-      const where = `<div class="where" style="--c:${w.color}"><ha-icon icon="${w.icon}"></ha-icon>${w.strong ? `<b>${esc(w.text)}</b>` : `<span>${esc(w.text)}</span>`}${w.since && cfg.layout === "list" ? `<span>· ${esc(w.since)}</span>` : ""}</div>`
+      const veh = a.vehicle ? `<ha-icon class="veh" icon="mdi:car-side" title="${esc(t("in_vehicle", { name: a.vehicle }))}" aria-label="${esc(t("in_vehicle", { name: a.vehicle }))}"></ha-icon>` : ""
+      const where = `<div class="where" style="--c:${w.color}"><ha-icon icon="${w.icon}"></ha-icon>${w.strong ? `<b>${esc(w.text)}</b>` : `<span>${esc(w.text)}</span>`}${w.since && cfg.layout === "list" ? `<span>· ${esc(w.since)}</span>` : ""}${veh}</div>`
       if (cfg.layout === "grid") return `<div class="tile" data-act="p:${esc(p.id)}" role="button" tabindex="0" aria-label="${esc(p.name)}">${av}<div class="name">${esc(p.name)}</div>${where}${cfg.show_distance ? `<div class="meta">${esc(distance(f, a.distance_m || 0, p.unit))}</div>` : ""}</div>`
       return `<div class="row" data-act="p:${esc(p.id)}" role="button" tabindex="0" aria-label="${esc(p.name)}">${av}<div class="who"><div class="name">${esc(p.name)}</div>${where}</div>
         <div class="right">${cfg.show_distance ? `<div class="dist">${esc(distance(f, a.distance_m || 0, p.unit))}</div>` : ""}${cfg.show_route && p.route.length > 1 ? this._spark(p) : ""}</div></div>`
@@ -1472,6 +1497,168 @@ class MoonpebbleStatusCard extends BcCard {
   }
 }
 
+// ------------------------------------------------------------------ vehicle card
+// A vehicle's entities all carry its vehicle_id and what each one is (metric), so they are found whatever
+// Home Assistant has named them. The person's own vehicle sensor has a moonpebble_user and is left out.
+function vehiclesOf(hass) {
+  const by = new Map()
+  for (const id in hass.states) {
+    if (!/^(sensor|device_tracker)\./.test(id)) continue
+    const a = hass.states[id].attributes
+    if (!a || a.vehicle_id == null || "moonpebble_user" in a || !a.metric) continue
+    let v = by.get(a.vehicle_id)
+    if (!v) by.set(a.vehicle_id, (v = { id: a.vehicle_id, name: a.vehicle, kind: a.kind, mode: a.mode, e: {} }))
+    v.e[a.metric] = id
+  }
+  return [...by.values()].filter((v) => v.e.status || v.e.tracker).sort((x, y) => String(x.name).localeCompare(String(y.name)))
+}
+function vehicleFrom(hass, ref) {
+  if (!ref) return null
+  const a = hass.states[ref]?.attributes
+  if (!a || a.vehicle_id == null) return null
+  return vehiclesOf(hass).find((v) => v.id === a.vehicle_id) || null
+}
+const KIND_ICONS = { car: "mdi:car-side", suv: "mdi:car-estate", van: "mdi:van-utility", truck: "mdi:truck", motorcycle: "mdi:motorbike", bike: "mdi:bike", bicycle: "mdi:bike", bus: "mdi:bus", train: "mdi:train", boat: "mdi:sail-boat", scooter: "mdi:scooter", "e-bike": "mdi:bike-fast" }
+const vehicleIcon = (v) => KIND_ICONS[String(v.kind || "").toLowerCase()] || (v.mode && MODE_ICON[v.mode]) || "mdi:car-side"
+
+class MoonpebbleVehicleCard extends BcCard {
+  static async getConfigElement() { return document.createElement("moonpebble-vehicle-card-editor") }
+  static getStubConfig(hass) {
+    const v = vehiclesOf(hass)[0]
+    return { vehicle: v ? v.e.tracker || v.e.status : "device_tracker.moonpebble_vehicle_car" }
+  }
+  normalize(c) {
+    if (!c.vehicle) throw new Error("Choose a vehicle (its device tracker, or any of its Moonpebble sensors)")
+    return { show_map: true, show_stats: true, show_driver: true, map_height: 200, ...c }
+  }
+  keyFor(h) {
+    const v = vehicleFrom(h, this._cfg.vehicle)
+    return v ? Object.values(v.e).map((id) => h.states[id]?.last_updated).join(",") : `none:${Object.keys(h.states).length > 0}`
+  }
+  onHass(h) { const m = this.region("map")?.querySelector("ha-map"); if (m) m.hass = h }
+  getCardSize() { return 3 + (this._cfg?.show_map ? 4 : 0) }
+  getGridOptions() { return { columns: 12, min_columns: 6, rows: "auto" } }
+  get css() {
+    return `
+    .head { display: flex; align-items: center; gap: 14px; padding: 16px 16px 10px; }
+    .head .ic { width: 48px; height: 48px; }
+    .head .ic ha-icon { --mdc-icon-size: 28px; }
+    .head[data-act] { cursor: pointer; }
+    .who { flex: 1; min-width: 0; display: grid; gap: 3px; }
+    .name { font-size: 1.1em; font-weight: 500; color: var(--primary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sub { font-size: .9em; color: var(--secondary-text-color); display: flex; flex-wrap: wrap; gap: 0 6px; align-items: center; min-width: 0; }
+    .sub ha-icon { --mdc-icon-size: 16px; display: flex; flex: none; }
+    .sub b { color: var(--primary-text-color); font-weight: 500; }
+    .stats { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 10px 16px 14px; }
+    .stat { text-align: center; min-width: 0; }
+    .stat .v { font-size: 1.2em; font-weight: 500; color: var(--primary-text-color); white-space: nowrap; }
+    .stat .l { font-size: .72em; color: var(--secondary-text-color); text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    `
+  }
+  skeleton() { return `<div data-r="head"></div>${this._cfg.show_map ? `<div class="map" data-r="map"></div>` : ""}${this._cfg.show_stats ? `<div data-r="stats"></div>` : ""}` }
+  update(hass, t, f) {
+    const cfg = this._cfg
+    const v = vehicleFrom(hass, cfg.vehicle)
+    if (!v) return this.warn(esc(t("vehicle_not_found", { entity: cfg.vehicle })))
+    const st = (m) => (v.e[m] ? hass.states[v.e[m]] : null)
+    const known = (s) => s && !["unknown", "unavailable", ""].includes(s.state)
+    const status = st("status")?.state
+    const inUse = status === "in_use"
+    const color = inUse ? "var(--primary-color)" : status === "parked" ? "var(--success-color, #43a047)" : "var(--disabled-text-color, #9e9e9e)"
+    const name = cfg.name || v.name
+    // Who drives: now when in use, else the last one.
+    const driver = st("driver")
+    const who = known(driver) && driver.state !== "unknown" ? driver.state : ""
+    const driverLine = !cfg.show_driver ? "" : who
+      ? `<span>${esc(t(inUse && driver.attributes.now !== false ? "driven_by" : "last_driven_by", { name: who }))}</span>`
+      : `<span>${esc(t("no_driver"))}</span>`
+    // Where it is: the zone or "Away", from Home Assistant's own words for the tracker.
+    const tr = v.e.tracker ? hass.states[v.e.tracker] : null
+    let where = ""
+    if (known(tr)) where = hass.formatEntityState ? hass.formatEntityState(tr) : tr.state === "not_home" ? t("away") : tr.state === "home" ? hass.states["zone.home"]?.attributes?.friendly_name || "Home" : tr.state
+    const lu = st("last_used")
+    const used = known(lu) ? t("last_used", { t: ago(f, t, (Date.now() - Date.parse(lu.state)) / 1000) }) : t("no_use")
+    const label = status === "in_use" ? t("veh_in_use") : status === "parked" ? t("veh_parked") : t("veh_unknown")
+    this.set("head", `<div class="head" data-act="more" role="button" tabindex="0" aria-label="${esc(name)}" style="--c:${color}">
+      <div class="ic"><ha-icon icon="${vehicleIcon(v)}"></ha-icon></div>
+      <div class="who"><div class="name">${esc(name)}</div>
+        <div class="sub"><span class="chip${inUse ? "" : " idle"}" style="--c:${color}">${esc(label)}</span>${where ? `<span><ha-icon icon="mdi:map-marker-outline"></ha-icon></span><b>${esc(where)}</b>` : ""}</div>
+        <div class="sub">${driverLine}${driverLine ? "<span>·</span>" : ""}<span>${esc(used)}</span></div></div>
+    </div>`)
+    if (cfg.show_map) {
+      const host = this.region("map")
+      const hasPos = tr && tr.attributes?.latitude != null
+      host.style.display = hasPos ? "" : "none"
+      if (hasPos) this._pin(host, hass, v.e.tracker, color, cfg.map_height)
+    }
+    if (cfg.show_stats) {
+      const num = (m) => { const s = st(m); return known(s) ? `${f.num(+s.state, +s.state >= 100 ? 0 : 1)} ${s.attributes.unit_of_measurement || ""}`.trim() : "–" }
+      const cells = [["today", "today"], ["month", "month"], ["all", "all_time"]]
+        .map(([m, label]) => [m === "all" ? "distance" : `distance_${m}`, label])
+      this.set("stats", `<div class="stats">${cells.map(([m, label]) => `<div class="stat"><div class="v">${esc(num(m))}</div><div class="l" title="${esc(t(label))}">${esc(t(label))}</div></div>`).join("")}</div>`)
+    }
+  }
+  // A pin where it is, on Home Assistant's own map.
+  async _pin(host, hass, entity, color, height) {
+    host.style.height = `${height}px`
+    if (!(await ensureHaMap())) {
+      host.innerHTML = ""
+      return
+    }
+    let map = host.querySelector("ha-map")
+    if (!map) {
+      host.innerHTML = ""
+      map = document.createElement("ha-map")
+      map.style.height = "100%"
+      map.zoom = 15
+      host.appendChild(map)
+    }
+    map.hass = hass
+    map.themeMode = isDark(hass) ? "dark" : "light"
+    map.entities = [{ entity_id: entity, color: color.startsWith("var(") ? undefined : color }]
+    map.autoFit = true
+  }
+  onAct(act) {
+    if (act !== "more") return
+    const v = vehicleFrom(this._hass, this._cfg.vehicle)
+    runAction(this, this._hass, this._cfg.tap_action, { action: "more-info", entity: (v && (v.e.tracker || v.e.status)) || this._cfg.vehicle })
+  }
+}
+
+// The visual editor lists the vehicles that have a device.
+class MoonpebbleVehicleCardEditor extends HTMLElement {
+  setConfig(c) { this._c = c; this._draw() }
+  set hass(h) { this._hass = h; this._draw() }
+  _draw() {
+    if (!this._hass || !this._c) return
+    if (!this._form) {
+      this._form = document.createElement("ha-form")
+      this._form.computeLabel = (s) => ({ vehicle: "Vehicle", name: "Name", show_map: "Map", show_stats: "Distance today, this month, all time", show_driver: "Driver", map_height: "Map height (px)", tap_action: "Tap action" })[s.name]
+      this._form.addEventListener("value-changed", (e) => {
+        e.stopPropagation()
+        this._c = e.detail.value
+        this.dispatchEvent(new CustomEvent("config-changed", { detail: { config: this._c }, bubbles: true, composed: true }))
+      })
+      this.appendChild(this._form)
+    }
+    const list = vehiclesOf(this._hass)
+    const options = list.map((v) => ({ value: v.e.tracker || v.e.status, label: v.name }))
+    // A vehicle chosen by some other entity of it still shows as itself.
+    const cur = vehicleFrom(this._hass, this._c.vehicle)
+    const value = cur ? cur.e.tracker || cur.e.status : this._c.vehicle
+    if (value && !options.some((o) => o.value === value)) options.push({ value, label: value })
+    this._form.hass = this._hass
+    this._form.data = { ...this._c, vehicle: value }
+    this._form.schema = [
+      options.length ? { name: "vehicle", selector: { select: { mode: "dropdown", options } } } : { name: "vehicle", selector: { entity: { domain: ["device_tracker", "sensor"] } } },
+      { name: "name", selector: { text: {} } },
+      { type: "grid", name: "", schema: [{ name: "show_map", selector: { boolean: {} } }, { name: "show_stats", selector: { boolean: {} } }, { name: "show_driver", selector: { boolean: {} } }] },
+      { name: "map_height", selector: { number: { min: 120, max: 600, step: 10, unit_of_measurement: "px", mode: "box" } } },
+      { name: "tap_action", selector: { ui_action: {} } },
+    ]
+  }
+}
+
 // ------------------------------------------------------------------ dashboard strategy
 // type: custom:moonpebble — an Overview, a page per person and a System page.
 class MoonpebbleDashboardStrategy {
@@ -1498,6 +1685,14 @@ class MoonpebbleDashboardStrategy {
         ),
       })
     }
+    // A Vehicles page when at least one vehicle has a Home Assistant device.
+    const vehicles = vehiclesOf(hass)
+    if (vehicles.length) {
+      views.push({
+        title: translator(hass)("vehicles"), path: "vehicles", icon: "mdi:car-multiple", type: "sections", max_columns: 3,
+        sections: sections(...vehicles.map((v) => [{ type: "custom:moonpebble-vehicle-card", vehicle: v.e.tracker || v.e.status }])),
+      })
+    }
     views.push({ title: "System", path: "system", icon: "mdi:heart-pulse", type: "sections", sections: sections({ type: "custom:moonpebble-status-card" }) })
     return { title: config.title || "Moonpebble", views }
   }
@@ -1511,6 +1706,8 @@ define("moonpebble-day-card", MoonpebbleDayCard)
 define("moonpebble-activity-card", MoonpebbleActivityCard)
 define("moonpebble-map-card", MoonpebbleMapCard)
 define("moonpebble-status-card", MoonpebbleStatusCard)
+define("moonpebble-vehicle-card", MoonpebbleVehicleCard)
+define("moonpebble-vehicle-card-editor", MoonpebbleVehicleCardEditor)
 define("ll-strategy-dashboard-moonpebble", MoonpebbleDashboardStrategy)
 
 window.customCards = window.customCards || []
@@ -1520,5 +1717,6 @@ reg("moonpebble-people-card", "Moonpebble people", "Everyone at a glance: who is
 reg("moonpebble-day-card", "Moonpebble day", "The household's day as 24-hour strips, like HA's history.")
 reg("moonpebble-activity-card", "Moonpebble activity", "Distance, time moving, visits or trips per day.")
 reg("moonpebble-map-card", "Moonpebble map", "Everyone's routes today on one map.")
+reg("moonpebble-vehicle-card", "Moonpebble vehicle", "A vehicle: in use or parked, who drives it, where it is, and how far it has gone.")
 reg("moonpebble-status-card", "Moonpebble status", "How Moonpebble is doing: points, imports, who has gone quiet.")
 console.info(`%c MOONPEBBLE-CARDS %c ${VERSION} `, "color:#fff;background:#6366f1;font-weight:700", "color:#6366f1;background:#fff")

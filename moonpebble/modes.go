@@ -21,6 +21,20 @@ type Segment struct {
 	AvgKmh    float64 `json:"avg_kmh"`
 	MaxKmh    float64 `json:"max_kmh"`
 	Corrected bool    `json:"corrected,omitempty"`
+	// The vehicle the person was in (vehicles.go), the seat its signal implies, and why a vehicle that was
+	// connected was set aside (too fast for it).
+	// Vehicle is a vehicle's id, or -1 for "another vehicle" (a rental, a friend's car: one the person set by hand).
+	Vehicle     int64  `json:"vehicle,omitempty"`
+	VehicleRole string `json:"vehicle_role,omitempty"`
+	VehicleNote string `json:"vehicle_note,omitempty"`
+	// Why the leg has its vehicle: signal (a rule matched), fill (the same trip's next or previous leg had it) or
+	// corrected (the person said so, including "not in a vehicle"). VehicleSignal is the entity and the value that
+	// matched, for a leg whose vehicle came from a signal.
+	VehicleFrom   string `json:"vehicle_from,omitempty"`
+	VehicleSignal string `json:"vehicle_signal,omitempty"`
+	// VehicleSeatWhy says how the seat was settled: signal (set on the signal), rule:N (the vehicle's Nth seat rule),
+	// strong, usually, alone, unsure (nothing settled it) or off (the rules left it open and guessing is off).
+	VehicleSeatWhy string `json:"vehicle_seat_why,omitempty"`
 }
 
 const (
@@ -101,11 +115,17 @@ type mwindow struct {
 	heading, variance, stop          float64
 	hasHeading, hasVariance, hasStop bool
 	hints                            map[string]float64
+	vmode                            string  // the mode of a vehicle the person was in (vehicles.go)
+	vfrac                            float64 // how much of the window that vehicle covers
+	vstrong                          bool    // its signal was marked strong (a head-unit session: Android Auto, CarPlay)
 }
 
 // DetectSegments splits a trip's fixes into mode segments. Fixes must be in
 // time order. Too little data yields one segment guessed from speed alone.
-func DetectSegments(pts []Point) []Segment {
+func DetectSegments(pts []Point) []Segment { return DetectSegmentsWith(pts, nil) }
+
+// DetectSegmentsWith is DetectSegments leaning toward the modes of the vehicles the person was in (spans).
+func DetectSegmentsWith(pts []Point, spans []vSpan) []Segment {
 	rows := prepRows(pts)
 	if len(rows) < 2 || rows[len(rows)-1].ts-rows[0].ts < 30 {
 		return fallbackSegment(pts)
@@ -114,12 +134,48 @@ func DetectSegments(pts []Point) []Segment {
 	if len(windows) == 0 {
 		return fallbackSegment(pts)
 	}
+	markVehicleWindows(windows, spans)
 	modes := decode(windows)
 	segs := assemble(rows, windows, modes)
 	if len(segs) == 0 {
 		return fallbackSegment(pts)
 	}
-	return vehicleContinuity(rows, fixPlausibility(rows, segs))
+	return vehicleContinuity(rows, fixPlausibility(rows, segs), spans)
+}
+
+// How hard a vehicle the person was in pulls the detection: well above the phone's own activity guess (the user
+// said what this signal means; the phone only guessed), pushing away the other wheeled modes it is most often
+// confused with. Standing still is left alone: being connected never makes anyone move.
+const (
+	vehicleBoost       = 4.0
+	vehiclePenalty     = 3.0
+	vehicleWalkPenalty = 1.0 // only for strong signals: Bluetooth alone reaches across a car park
+)
+
+var wheeledModes = map[string]bool{"cycling": true, "driving": true, "motorcycle": true, "bus": true, "train": true, "boat": true}
+
+// markVehicleWindows notes, on each window, the vehicle covering most of it. A window faster than the vehicle's
+// speed limit (a bike on a car rack) keeps no vehicle.
+func markVehicleWindows(ws []mwindow, spans []vSpan) {
+	if len(spans) == 0 {
+		return
+	}
+	for i := range ws {
+		w := &ws[i]
+		d := float64(max(w.end-w.start, 1))
+		for _, sp := range spans {
+			if sp.maxKmh > 0 && w.p50 > sp.maxKmh {
+				continue
+			}
+			f := float64(overlap(sp.start, sp.end, w.start, w.end)) / d
+			if f <= 0 {
+				continue
+			}
+			if w.vmode == "" || sp.strong && !w.vstrong || sp.strong == w.vstrong && f > w.vfrac {
+				w.vmode, w.vfrac, w.vstrong = sp.mode, math.Min(f, 1), sp.strong
+			}
+		}
+	}
 }
 
 func prepRows(pts []Point) []mrow {
@@ -470,6 +526,16 @@ func scoreMode(mode string, w mwindow) float64 {
 		math.Max(math.Max(w.hints["driving"], w.hints["bus"]), math.Max(w.hints["motorcycle"], w.hints["train"]))/hintBoost >= 0.5 {
 		s -= 2
 	}
+	if w.vmode != "" {
+		switch {
+		case mode == w.vmode:
+			s += vehicleBoost * w.vfrac
+		case wheeledModes[mode]:
+			s -= vehiclePenalty * w.vfrac
+		case w.vstrong && (mode == "walking" || mode == "running"):
+			s -= vehicleWalkPenalty * w.vfrac
+		}
+	}
 	return s + modePriors[mode] + w.hints[mode]
 }
 
@@ -484,6 +550,9 @@ func emissions(w mwindow) map[string]float64 {
 		if hintOnlyModes[m] && !modeDisabled(m) {
 			out[m] = scoreMode(m, w)
 		}
+	}
+	if w.vmode != "" && hintOnlyModes[w.vmode] && !modeDisabled(w.vmode) {
+		out[w.vmode] = scoreMode(w.vmode, w) // a motorcycle the user set up counts like a hint of one
 	}
 	return out
 }

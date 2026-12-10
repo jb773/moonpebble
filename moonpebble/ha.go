@@ -33,9 +33,11 @@ type HA struct {
 	tracked  []string // resolved entity ids (for UI / backfill)
 	loc      *time.Location
 	status   string
-	OnPoint  func(source string) // new live fix stored
-	OnZones  func()              // zones changed
-	OnConfig func()              // something from HA's own configuration changed (its unit system)
+	OnPoint  func(source string)        // new live fix stored
+	OnZones  func()                     // zones changed
+	OnConfig func()                     // something from HA's own configuration changed (its unit system)
+	OnSignal func(s haState, live bool) // a state of an entity a vehicle rule reads (vehicles.go); live = just now
+	watched  map[string]bool            // those entities, under mu
 	wsMu     sync.Mutex
 	wsConn   *websocket.Conn
 	wsNext   int
@@ -649,7 +651,7 @@ func (h *HA) listen(ctx context.Context) error {
 			}
 		}
 		// Cheap prefilter: most HA traffic is unrelated sensors.
-		if !bytes.Contains(b, []byte(`"latitude"`)) && !bytes.Contains(b, []byte(`_activity"`)) {
+		if !bytes.Contains(b, []byte(`"latitude"`)) && !bytes.Contains(b, []byte(`_activity"`)) && !h.isWatched(eventEntity(b)) {
 			continue
 		}
 		ev.Event.Data.NewState = nil
@@ -657,6 +659,9 @@ func (h *HA) listen(ctx context.Context) error {
 			continue
 		}
 		id := ev.Event.Data.EntityID
+		if h.isWatched(id) && h.OnSignal != nil {
+			h.OnSignal(*ev.Event.Data.NewState, true)
+		}
 		if h.noteHint(id, *ev.Event.Data.NewState) && !h.isTracked(id) {
 			continue // only a speed/activity source, not something we record
 		}
@@ -716,11 +721,17 @@ func (h *HA) Backfill(ctx context.Context, days int) (int64, error) {
 	}
 	var total int64
 	end := time.Now().UTC()
+	watched := h.Watched()
+	ask := append(append([]string{}, tracked...), watched...)
+	isWatched := map[string]bool{}
+	for _, e := range watched {
+		isWatched[e] = true
+	}
 	for d := 0; d < days; d++ {
 		start := end.Add(-24 * time.Hour)
 		path := fmt.Sprintf("/api/history/period/%s?end_time=%s&filter_entity_id=%s&significant_changes_only=0",
 			url.PathEscape(start.Format(time.RFC3339)), url.QueryEscape(end.Format(time.RFC3339)),
-			url.QueryEscape(strings.Join(tracked, ",")))
+			url.QueryEscape(strings.Join(ask, ",")))
 		var hist [][]haState
 		if err := h.get(ctx, path, &hist); err != nil {
 			return total, err
@@ -731,6 +742,9 @@ func (h *HA) Backfill(ctx context.Context, days int) (int64, error) {
 		}
 		for _, series := range hist {
 			for _, s := range series {
+				if isWatched[s.EntityID] && h.OnSignal != nil {
+					h.OnSignal(s, false) // a vehicle signal from the past
+				}
 				if p, ok := pointFromState(s); ok {
 					if err := in.Add(p); err != nil {
 						in.Abort()
@@ -873,4 +887,119 @@ func (h *HA) supervisorDo(ctx context.Context, method, path string, body, out an
 		return nil
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// eventEntity is the entity id of a state_changed event, read without parsing the message: the first
+// "entity_id" in it is the event's own (data.entity_id comes before the states).
+func eventEntity(b []byte) string {
+	k := []byte(`"entity_id":"`)
+	i := bytes.Index(b, k)
+	if i < 0 {
+		return ""
+	}
+	rest := b[i+len(k):]
+	j := bytes.IndexByte(rest, '"')
+	if j < 0 {
+		return ""
+	}
+	return string(rest[:j])
+}
+
+func (h *HA) isWatched(id string) bool {
+	if h == nil || id == "" {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.watched[id]
+}
+
+// Watched is the entities vehicle rules read.
+func (h *HA) Watched() []string {
+	if h == nil {
+		return nil
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]string, 0, len(h.watched))
+	for e := range h.watched {
+		out = append(out, e)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// SetWatched sets the entities vehicle rules read. Ones not watched before have their current state read at
+// once, so a phone already in the car counts without waiting for its next change.
+func (h *HA) SetWatched(ids []string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	var fresh []string
+	next := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		next[id] = true
+		if !h.watched[id] {
+			fresh = append(fresh, id)
+		}
+	}
+	h.watched = next
+	h.mu.Unlock()
+	if len(fresh) == 0 || h.OnSignal == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		for _, id := range fresh {
+			var st haState
+			if h.get(ctx, "/api/states/"+id, &st) == nil && st.EntityID != "" {
+				h.OnSignal(st, true)
+			}
+		}
+	}()
+}
+
+// States is every entity's state now, straight from Home Assistant.
+func (h *HA) States(ctx context.Context) ([]haState, error) {
+	if h == nil {
+		return nil, fmt.Errorf("home assistant not configured")
+	}
+	var states []haState
+	err := h.get(ctx, "/api/states", &states)
+	return states, err
+}
+
+// History is one entity's recorded states in [start, end), oldest first, with the state it had at start.
+func (h *HA) History(ctx context.Context, entity string, start, end time.Time) ([]haState, error) {
+	if h == nil {
+		return nil, fmt.Errorf("home assistant not configured")
+	}
+	path := fmt.Sprintf("/api/history/period/%s?end_time=%s&filter_entity_id=%s&significant_changes_only=0",
+		url.PathEscape(start.UTC().Format(time.RFC3339)), url.QueryEscape(end.UTC().Format(time.RFC3339)), url.QueryEscape(entity))
+	var hist [][]haState
+	if err := h.get(ctx, path, &hist); err != nil {
+		return nil, err
+	}
+	var out []haState
+	for _, series := range hist {
+		for _, s := range series {
+			if s.EntityID == "" {
+				s.EntityID = entity
+			}
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+// PhoneOf is the device tracker a person entity follows ("device_tracker.pixel_8"), "" if not known yet.
+func (h *HA) PhoneOf(person string) string {
+	if h == nil {
+		return ""
+	}
+	h.hintMu.Lock()
+	defer h.hintMu.Unlock()
+	return h.personSrc[person]
 }

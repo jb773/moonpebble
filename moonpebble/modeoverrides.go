@@ -64,12 +64,20 @@ func applyModeOverrides(day *DaySummary, overrides []ModeOverride) {
 			d := sg.End - sg.Start
 			for _, o := range overrides {
 				if d > 0 && overlap(o.Start, o.End, sg.Start, sg.End)*2 >= d || d == 0 && o.Start <= sg.Start && sg.End <= o.End {
+					if sg.Mode != o.Mode && sg.VehicleFrom != "corrected" {
+						// Corrected to another mode: not the vehicle a signal said either. One the person
+						// set by hand stays: a passenger's mode can be corrected and keep the car.
+						sg.Vehicle, sg.VehicleRole, sg.VehicleFrom, sg.VehicleSignal = 0, "", "", ""
+					}
 					sg.Mode, sg.Corrected, changed = o.Mode, true, true
 				}
 			}
 		}
 		if changed {
 			e.Mode = dominantMode(e.Segments)
+			if e.Vehicle != nil && !segmentsHaveVehicle(e.Segments, e.Vehicle.ID) {
+				e.Vehicle = nil
+			}
 		}
 	}
 }
@@ -110,4 +118,13 @@ func (s *Server) handleModeOverride(w http.ResponseWriter, r *http.Request) {
 	}
 	s.changed()
 	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func segmentsHaveVehicle(segs []Segment, id int64) bool {
+	for _, s := range segs {
+		if s.Vehicle == id {
+			return true
+		}
+	}
+	return false
 }

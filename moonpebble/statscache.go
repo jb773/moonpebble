@@ -42,9 +42,9 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Query().Get("view") {
 	case "summary": // what the page draws first: the numbers, the charts, the calendar, the records
-		st.Modes, st.Places, st.Groups, st.Country, st.Cities = []StatsMode{}, []StatsPlace{}, []StatsGroup{}, []StatsCount{}, []StatsCount{}
+		st.Modes, st.Vehicles, st.Places, st.Groups, st.Country, st.Cities = []StatsMode{}, []StatsVehicle{}, []StatsPlace{}, []StatsGroup{}, []StatsCount{}, []StatsCount{}
 	case "details": // the long lists
-		st = Stats{Years: st.Years, Year: st.Year, Range: st.Range, Totals: st.Totals, Modes: st.Modes, Places: st.Places, Groups: st.Groups,
+		st = Stats{Years: st.Years, Year: st.Year, Range: st.Range, Totals: st.Totals, Modes: st.Modes, Vehicles: st.Vehicles, Places: st.Places, Groups: st.Groups,
 			Country: st.Country, Cities: st.Cities, Pending: st.Pending, Stale: st.Stale,
 			Months: [12]StatsMonth{}, ByYear: []StatsYear{}, Days: map[string]float64{}, Records: []StatsRecord{}, Shares: map[string]int64{}}
 	}
@@ -54,6 +54,6 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 // emptyStats is the answer for a year without data.
 func emptyStats(years []int, year int) Stats {
 	return Stats{Years: years, Year: year, Range: strconv.Itoa(year), Totals: map[string]float64{}, ByYear: []StatsYear{},
-		Days: map[string]float64{}, Modes: []StatsMode{}, Places: []StatsPlace{}, Groups: []StatsGroup{}, Country: []StatsCount{},
+		Days: map[string]float64{}, Modes: []StatsMode{}, Vehicles: []StatsVehicle{}, Places: []StatsPlace{}, Groups: []StatsGroup{}, Country: []StatsCount{},
 		Cities: []StatsCount{}, Records: []StatsRecord{}, Shares: map[string]int64{}}
 }

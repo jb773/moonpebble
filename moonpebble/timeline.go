@@ -78,8 +78,10 @@ type Entry struct {
 	// Carried: a stay known only from the last fix before the day (nothing that day confirms it). On a day
 	// with no fixes at all (DaySummary.NoData) it is where the person was last seen, not a visit.
 	Carried bool `json:"carried,omitempty"`
-	FromIdx int  `json:"-"`
-	ToIdx   int  `json:"-"`
+	// Vehicle: the vehicle a journey spent most of its moving time in (vehicles.go).
+	Vehicle *EntryVehicle `json:"vehicle,omitempty"`
+	FromIdx int           `json:"-"`
+	ToIdx   int           `json:"-"`
 }
 
 type DaySummary struct {
@@ -108,6 +110,12 @@ func haversine(lat1, lon1, lat2, lon2 float64) float64 {
 // clipped to [dayStart, dayEnd). seed, if non-nil, is the last fix before
 // the day and is pinned to dayStart so the day opens where you were.
 func BuildDay(pts []Point, seed *Point, dayStart, dayEnd, now int64, cfg TimelineConfig, zones []Zone) DaySummary {
+	return BuildDayWith(pts, seed, dayStart, dayEnd, now, cfg, zones, nil)
+}
+
+// BuildDayWith is BuildDay knowing which vehicles the person was in (nil: none set up).
+func BuildDayWith(pts []Point, seed *Point, dayStart, dayEnd, now int64, cfg TimelineConfig, zones []Zone, dv *dayVehicles) DaySummary {
+	spans := dv.spans()
 	clean := make([]Point, 0, len(pts)+1)
 	if seed != nil {
 		s := *seed
@@ -237,7 +245,7 @@ func BuildDay(pts []Point, seed *Point, dayStart, dayEnd, now int64, cfg Timelin
 		// positions far apart look like a few seconds' drive (5 km in 70 s is "273 km/h"), where the phone
 		// said 97 km/h at that fix.
 		maxKmh := math.Max(peakKmh(track), sustainedReportedKmh(prepRows(track)))
-		segs := finishSegments(track, DetectSegments(track), start, end)
+		segs := finishSegments(track, DetectSegmentsWith(track, spans), start, end)
 		avgKmh := math.Round(d/math.Max(1, float64(end-start))*36) / 10
 		maxKmh = math.Max(maxKmh, avgKmh) // the peak is never below the average
 		for i := range segs {
@@ -274,7 +282,8 @@ func BuildDay(pts []Point, seed *Point, dayStart, dayEnd, now int64, cfg Timelin
 		addMove(max(cursor-1, 0), n-1, cursorTS, clean[n-1].TS)
 	}
 	sum.DistanceM = math.Round(sum.DistanceM)
-	sameVehicleAcrossStops(sum.Entries, clean)
+	sameVehicleAcrossStops(sum.Entries, clean, spans)
+	dv.apply(sum.Entries)
 	return sum
 }
 
@@ -286,7 +295,7 @@ const (
 	vehicleFastKmh    = 18.0
 )
 
-func sameVehicleAcrossStops(entries []Entry, clean []Point) {
+func sameVehicleAcrossStops(entries []Entry, clean []Point, spans []vSpan) {
 	was := make([]string, len(entries))
 	for i, e := range entries {
 		was[i] = e.Mode
@@ -316,7 +325,8 @@ func sameVehicleAcrossStops(entries []Entry, clean []Point) {
 		changed := false
 		for i := range e.Segments {
 			s := &e.Segments[i]
-			if s.Mode == "cycling" && s.AvgKmh >= vehicleFastKmh && !bikeHinted(rows, s.Start, s.End) && !modeDisabled("driving") {
+			// Nor when a vehicle the user set up says otherwise for this leg: their bike stays their bike.
+			if s.Mode == "cycling" && s.AvgKmh >= vehicleFastKmh && !bikeHinted(rows, s.Start, s.End) && !spanOther(spans, s.Start, s.End, "driving") && !modeDisabled("driving") {
 				s.Mode, s.Corrected, changed = "driving", false, true
 			}
 		}
@@ -335,12 +345,15 @@ func joinSameMode(segs []Segment) []Segment {
 	out := []Segment{segs[0]}
 	for _, s := range segs[1:] {
 		p := &out[len(out)-1]
-		if p.Mode == s.Mode && s.Start <= p.End {
+		if p.Mode == s.Mode && p.Vehicle == s.Vehicle && sameVehicleSeat(*p, s) && s.Start <= p.End {
 			p.DistanceM += s.DistanceM
 			p.End = max(p.End, s.End)
 			p.MaxKmh = math.Max(p.MaxKmh, s.MaxKmh)
 			if dur := float64(p.End - p.Start); dur > 0 {
 				p.AvgKmh = math.Round(p.DistanceM/dur*36) / 10
+			}
+			if p.VehicleNote == "" {
+				p.VehicleNote = s.VehicleNote
 			}
 			continue
 		}

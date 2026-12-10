@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -34,6 +35,9 @@ type Store struct {
 	srcCache []SourceInfo
 	srcGen   int64
 	srcAt    time.Time
+
+	veh  atomic.Pointer[vehicleCatalog] // vehicles and their rules, read once (vehicles.go)
+	vuse sync.Map                       // useKey -> when: connections already counted as being in the vehicle (vehicleInUse)
 }
 
 const schema = `
@@ -171,8 +175,15 @@ func OpenStore(dir string) (*Store, error) {
 	if _, err := db.Exec(sensorSchema); err != nil {
 		return nil, err
 	}
+	if _, err := db.Exec(vehicleSchema); err != nil {
+		return nil, err
+	}
+	for _, m := range vehicleMigrations {
+		db.Exec(m)
+	}
 	invalidateHistory() // a store just opened is a history nothing has been computed from yet
 	st := &Store{db: db, rdb: db}
+	st.ensureVehicleSlugs()
 	// WAL lets readers work beside the writer: long reads (a year of points for the map) get their own
 	// connections, so they do not hold up every other request behind the single writer connection.
 	rdsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=cache_size(-2000)&_pragma=temp_store(FILE)&_pragma=query_only(1)", filepath.ToSlash(path))
@@ -463,16 +474,18 @@ func nf(n sql.NullFloat64) *float64 {
 
 // PointBefore returns the last fix before ts for a source, if any.
 func (s *Store) PointBefore(sources []string, ts int64) (*Point, error) {
-	q, args := sourceFilter(`SELECT source, ts, lat, lon FROM points WHERE ts < ?`, []any{ts}, sources)
+	q, args := sourceFilter(`SELECT source, ts, lat, lon, acc FROM points WHERE ts < ?`, []any{ts}, sources)
 	q += ` ORDER BY ts DESC, id DESC LIMIT 1`
 	var p Point
-	err := s.rdb.QueryRow(q, args...).Scan(&p.Source, &p.TS, &p.Lat, &p.Lon)
+	var acc sql.NullFloat64
+	err := s.rdb.QueryRow(q, args...).Scan(&p.Source, &p.TS, &p.Lat, &p.Lon, &acc)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	p.Acc = nf(acc)
 	return &p, nil
 }
 

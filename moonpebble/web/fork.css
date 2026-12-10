@@ -1244,3 +1244,98 @@ html.sheet-ui #panel.tl-sheet[data-tl="full"] { --sheet-h: calc(100% - var(--doc
   .maps-maplibre-container.panel-open ~ .map-button-cluster,
   .maps-maplibre-container.panel-timeline-expanded ~ .map-button-cluster { left: 8px; }
 }
+
+/* Settings → Vehicles: a calm list of cards; everything detailed is in dialogs. */
+.veh-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.25rem; }
+.veh-head__t { margin: 0; font-size: 1.15rem; font-weight: 700; }
+.veh-head .hint { margin: .25rem 0 0; max-width: 44rem; }
+.veh-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); gap: 1rem; align-items: start; }
+.vcard { display: flex; flex-direction: column; gap: .8rem; padding: 1rem 1.1rem; border: 1px solid oklch(var(--bc) / .1); border-radius: 1rem; background: oklch(var(--b1)); }
+.vcard--off { opacity: .65; }
+.vcard__head { display: flex; align-items: center; gap: .75rem; }
+.vcard__title { flex: 1; min-width: 0; }
+.vcard__title h3 { margin: 0; font-size: 1rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vcard__title .hint { margin: 0; }
+.veh-avatar { width: 2.5rem; height: 2.5rem; flex: none; display: grid; place-items: center; border-radius: .8rem; background: oklch(var(--p) / .12); color: oklch(var(--p)); }
+.veh-avatar--lg { width: 4rem; height: 4rem; border-radius: 1.2rem; }
+.vcard__status { display: flex; align-items: center; gap: .45rem; margin: 0; font-size: .85rem; color: oklch(var(--bc) / .6); }
+.vcard__status .dot { width: .5rem; height: .5rem; border-radius: 50%; background: oklch(var(--bc) / .25); }
+.vcard__status.on { color: oklch(var(--bc)); font-weight: 500; }
+.vcard__status.on .dot { background: #22c55e; box-shadow: 0 0 0 3px #22c55e33; }
+.vcard__facts { list-style: none; margin: 0; padding: .7rem 0 0; display: grid; gap: .45rem; font-size: .85rem; border-top: 1px solid oklch(var(--bc) / .08); }
+.vcard__facts li { display: flex; gap: .55rem; align-items: flex-start; }
+.vcard__facts svg { flex: none; margin-top: .15rem; opacity: .5; }
+.vcard__facts .warn { color: oklch(var(--wa)); }
+.vcard__foot { display: flex; gap: .5rem; }
+.veh-menu { width: 15rem; padding: .35rem; border: 1px solid oklch(var(--bc) / .1); border-radius: .8rem; background: oklch(var(--b1)); box-shadow: 0 8px 24px oklch(var(--bc) / .15); z-index: 20; }
+.veh-menu__danger button { color: oklch(var(--er)); }
+.veh-hero { display: flex; flex-direction: column; align-items: center; gap: .4rem; text-align: center; padding: 3rem 1rem; border: 1px dashed oklch(var(--bc) / .2); border-radius: 1.2rem; }
+.veh-hero h3 { margin: .4rem 0 0; font-size: 1.05rem; }
+.veh-hero .hint { margin: 0 0 .6rem; max-width: 26rem; }
+
+/* The dialogs: a head, a scrolling pane, a foot. */
+.modal-box.veh-box { width: min(44rem, 100%); max-width: 44rem; max-height: min(46rem, calc(100dvh - 2rem)); padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.modal-box.veh-box--sm { max-width: 32rem; }
+.veh-box__head { display: flex; align-items: center; gap: .75rem; padding: 1.1rem 1.25rem .8rem; flex: none; }
+.veh-box__title { flex: 1; min-width: 0; }
+.veh-box__title .modal-title { margin: 0; font-size: 1.1rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.veh-box__title .hint { margin: 0; }
+.modal-box .veh-tabs { display: flex; gap: .15rem; padding: 0 1rem; margin: 0; border: 0; border-bottom: 1px solid oklch(var(--bc) / .1); border-radius: 0; background: none; box-shadow: none; overflow-x: auto; flex: none; }
+.modal-box .veh-tabs .tab { height: 2.6rem; padding: 0 .75rem; gap: .4rem; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; box-shadow: none; white-space: nowrap; color: oklch(var(--bc) / .65); }
+.modal-box .veh-tabs .tab:hover { color: oklch(var(--bc)); }
+.modal-box .veh-tabs .tab.tab-active { border-bottom-color: oklch(var(--p)); background: none; color: oklch(var(--bc)) !important; font-weight: 600; }
+.veh-count { min-width: 1.2rem; padding: 0 .35rem; border-radius: 1rem; font-size: .7rem; line-height: 1.2rem; text-align: center; background: oklch(var(--bc) / .1); }
+.modal-box.veh-box:not(.veh-box--sm) { height: min(40rem, calc(100dvh - 2rem)); }
+.veh-pane { flex: 1; overflow: auto; padding: 1rem 1.25rem 1.25rem; }
+.veh-foot { flex: none; margin: 0; padding: .75rem 1.25rem; border-top: 1px solid oklch(var(--bc) / .1); }
+.veh-err { flex: none; margin: 0; padding: .5rem 1.25rem; font-size: .85rem; color: oklch(var(--er)); background: oklch(var(--er) / .08); }
+.veh-err[hidden] { display: none; }
+.veh-lede { margin: 0 0 1rem; color: oklch(var(--bc) / .7); font-size: .9rem; }
+.veh-sect + .veh-sect { margin-top: 1.5rem; }
+.veh-sect h4 { margin: 0 0 .5rem; font-size: .8rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: oklch(var(--bc) / .55); }
+.veh-sect h4.veh-sub { margin-top: 1rem; }
+.veh-sect__head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; margin-bottom: .5rem; }
+.veh-sect__head h4 { margin: 0; }
+.veh-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr)); gap: .75rem 1rem; margin-top: .5rem; }
+.veh-form__wide { grid-column: 1 / -1; }
+.veh-more { margin-top: 1rem; }
+.veh-more > summary { cursor: pointer; font-size: .85rem; color: oklch(var(--bc) / .65); }
+.veh-more > summary:hover { color: oklch(var(--bc)); }
+.veh-toggle { display: flex; gap: .65rem; align-items: flex-start; margin: .6rem 0; cursor: pointer; }
+.veh-toggle .checkbox { margin-top: .15rem; }
+.veh-toggle small { display: block; color: oklch(var(--bc) / .6); font-weight: 400; }
+.veh-stack { display: grid; gap: .1rem; }
+.veh-rows { list-style: none; margin: 0; padding: 0; border: 1px solid oklch(var(--bc) / .1); border-radius: .85rem; overflow: hidden; }
+.veh-row { display: flex; align-items: center; gap: .6rem; padding: .35rem .5rem .35rem .75rem; border-top: 1px solid oklch(var(--bc) / .08); }
+.veh-row:first-child { border-top: 0; }
+.veh-row--off { opacity: .55; }
+.veh-row__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .1rem; padding: .35rem 0; text-align: left; background: none; border: 0; cursor: pointer; color: inherit; font: inherit; }
+.veh-row__main:hover .veh-row__t { text-decoration: underline; text-decoration-color: oklch(var(--bc) / .3); }
+.veh-row__t { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .4rem; }
+.veh-row__sub { font-size: .78rem; color: oklch(var(--bc) / .55); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.veh-row__btns { display: flex; flex: none; }
+.veh-num { flex: none; width: 1.5rem; height: 1.5rem; display: grid; place-items: center; border-radius: 50%; font-size: .72rem; font-weight: 600; background: oklch(var(--bc) / .08); }
+.veh-arrow { opacity: .45; }
+.veh-empty { padding: 1.1rem; text-align: center; font-size: .88rem; color: oklch(var(--bc) / .6); border: 1px dashed oklch(var(--bc) / .2); border-radius: .85rem; }
+.veh-says { margin: 0 0 1rem; padding: .7rem .9rem; border-radius: .8rem; background: oklch(var(--p) / .08); }
+.veh-days { display: flex; gap: .3rem; }
+.veh-day { display: inline-flex; flex-direction: column; align-items: center; gap: .15rem; font-size: .75rem; cursor: pointer; }
+.veh-setups { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
+.veh-setup { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; padding: .75rem .9rem; border: 1px solid oklch(var(--bc) / .1); border-radius: .85rem; }
+.veh-setup > div:first-child { flex: 1 1 14rem; }
+.veh-setup small { display: block; color: oklch(var(--bc) / .6); }
+.veh-values { margin: .75rem 0; }
+.veh-chip { cursor: pointer; text-align: left; }
+.veh-chip:hover { border-color: oklch(var(--p) / .5); }
+.veh-test { margin-top: .75rem; }
+.journey-leg__vehicle { font-weight: 600; }
+/* Vehicles on a journey's legs: the vehicle and seat are labels that are their own pickers, with why under them. */
+.segment-leg { flex-wrap: wrap; }
+.segment-leg__vehicle { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.segment-leg__vehicle-icon { width: 14px; height: 14px; opacity: .6; }
+.segment-leg__why { flex: 0 0 100%; padding-left: 20px; font-size: .72rem; line-height: 1.4; color: oklch(var(--bc) / .55); }
+.segment-leg__why code { font-size: .7rem; }
+.track-info-vehicle { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .9rem; margin: .4rem 0; }
+.track-info-vehicle__field { display: inline-flex; align-items: center; gap: .35rem; }
+.journey-leg__vehicle-icon { display: inline-block; vertical-align: -1px; }
+.veh-table td, .veh-table th { white-space: nowrap; }

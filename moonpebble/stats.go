@@ -55,6 +55,30 @@ type StatsMode struct {
 	Trips     int     `json:"trips"`
 }
 
+// StatsVehicleSeat is what a person did in a vehicle as driver, passenger, or in a seat nobody knows.
+type StatsVehicleSeat struct {
+	DistanceM float64 `json:"distance_m"`
+	DurationS int64   `json:"duration_s"`
+	Journeys  int     `json:"journeys"`
+}
+
+// StatsVehicle is one vehicle's share of the person's moving. Legs in "another vehicle" (a rental, a friend's car)
+// all count under one row, Other.
+type StatsVehicle struct {
+	ID        int64                       `json:"id"` // -1 for the Other row
+	Name      string                      `json:"name"`
+	Display   string                      `json:"display"`
+	Kind      string                      `json:"kind,omitempty"`
+	Mode      string                      `json:"mode,omitempty"`
+	Icon      string                      `json:"icon,omitempty"`
+	Other     bool                        `json:"other,omitempty"`
+	Archived  bool                        `json:"archived,omitempty"`
+	DistanceM float64                     `json:"distance_m"`
+	DurationS int64                       `json:"duration_s"`
+	Journeys  int                         `json:"journeys"`
+	Seats     map[string]StatsVehicleSeat `json:"seats"` // driver | passenger | unknown
+}
+
 type StatsCount struct {
 	Name    string `json:"name"`
 	Country string `json:"country,omitempty"`
@@ -70,22 +94,23 @@ type StatsRecord struct {
 }
 
 type Stats struct {
-	Years   []int              `json:"years"`
-	Year    int                `json:"year"`
-	Totals  map[string]float64 `json:"totals"`
-	Months  [12]StatsMonth     `json:"months"`
-	ByYear  []StatsYear        `json:"by_year"` // every year with data, oldest first
-	Range   string             `json:"range"`   // "all" or the year
-	Days    map[string]float64 `json:"days"`    // date -> meters
-	Modes   []StatsMode        `json:"modes"`
-	Places  []StatsPlace       `json:"places"`
-	Groups  []StatsGroup       `json:"groups"`
-	Country []StatsCount       `json:"countries"`
-	Cities  []StatsCount       `json:"cities"`
-	Records []StatsRecord      `json:"records"`
-	Shares  map[string]int64   `json:"time_shares"` // home, work, other, moving, untracked seconds
-	Pending int                `json:"geocoding_pending"`
-	Stale   bool               `json:"stale,omitempty"` // served from the last answer; a fresh one is being worked out
+	Years    []int              `json:"years"`
+	Year     int                `json:"year"`
+	Totals   map[string]float64 `json:"totals"`
+	Months   [12]StatsMonth     `json:"months"`
+	ByYear   []StatsYear        `json:"by_year"` // every year with data, oldest first
+	Range    string             `json:"range"`   // "all" or the year
+	Days     map[string]float64 `json:"days"`    // date -> meters
+	Modes    []StatsMode        `json:"modes"`
+	Vehicles []StatsVehicle     `json:"vehicles"`
+	Places   []StatsPlace       `json:"places"`
+	Groups   []StatsGroup       `json:"groups"`
+	Country  []StatsCount       `json:"countries"`
+	Cities   []StatsCount       `json:"cities"`
+	Records  []StatsRecord      `json:"records"`
+	Shares   map[string]int64   `json:"time_shares"` // home, work, other, moving, untracked seconds
+	Pending  int                `json:"geocoding_pending"`
+	Stale    bool               `json:"stale,omitempty"` // served from the last answer; a fresh one is being worked out
 }
 
 func (s *Server) years(u User) []int {
@@ -133,6 +158,7 @@ func (s *Server) computeStats(u User, year int) Stats {
 	groupAgg := map[string]*StatsGroup{}
 	groupPlaces := map[string]map[string]*StatsPlace{}
 	modes := map[string]*StatsMode{}
+	vehicles := newStatsVehicles(s.st.vehicleCat())
 	places := map[string]*StatsPlace{}
 	countries, cities := map[string]map[string]bool{}, map[string]map[string]int64{}
 	cityCountry := map[string]string{}
@@ -186,6 +212,7 @@ func (s *Server) computeStats(u User, year int) Stats {
 				if sm := modes[e.Mode]; sm != nil {
 					sm.Trips++
 				}
+				vehicles.add(e.Segments)
 				continue
 			}
 			visits++
@@ -278,6 +305,7 @@ func (s *Server) computeStats(u User, year int) Stats {
 		st.Modes = append(st.Modes, *sm)
 	}
 	sort.Slice(st.Modes, func(i, j int) bool { return st.Modes[i].DistanceM > st.Modes[j].DistanceM })
+	st.Vehicles = vehicles.list()
 	for _, p := range places {
 		st.Places = append(st.Places, *p)
 	}
@@ -348,6 +376,9 @@ func (s *Server) computeStats(u User, year int) Stats {
 	if st.Modes == nil {
 		st.Modes = []StatsMode{}
 	}
+	if st.Vehicles == nil {
+		st.Vehicles = []StatsVehicle{}
+	}
 	if st.Places == nil {
 		st.Places = []StatsPlace{}
 	}
@@ -361,4 +392,80 @@ func (s *Server) computeStats(u User, year int) Stats {
 		st.Records = []StatsRecord{}
 	}
 	return st
+}
+
+// statsVehicles adds up each vehicle's share of the journeys, from the legs that have one.
+type statsVehicles struct {
+	cat *vehicleCatalog
+	by  map[int64]*StatsVehicle
+}
+
+func newStatsVehicles(cat *vehicleCatalog) *statsVehicles {
+	return &statsVehicles{cat: cat, by: map[int64]*StatsVehicle{}}
+}
+
+// add counts one journey's legs. A journey counts once for each vehicle (and seat) it had a leg in.
+func (sv *statsVehicles) add(segs []Segment) {
+	type key struct {
+		id   int64
+		seat string
+	}
+	counted := map[int64]bool{}
+	countedSeat := map[key]bool{}
+	for _, sg := range segs {
+		if sg.Vehicle == 0 || sg.Mode == "stationary" {
+			continue
+		}
+		id := sg.Vehicle
+		if _, ok := sv.cat.vehicles[id]; !ok {
+			id = otherVehicleID // a vehicle that is gone is no more than "another vehicle" now
+		}
+		a := sv.by[id]
+		if a == nil {
+			a = &StatsVehicle{ID: id, Seats: map[string]StatsVehicleSeat{}}
+			if id == otherVehicleID {
+				a.Name, a.Display, a.Other = "Other vehicles", "Other vehicles", true
+			} else {
+				v := sv.cat.vehicles[id]
+				a.Name, a.Display, a.Kind, a.Mode, a.Icon, a.Archived = v.Name, v.DisplayText(), v.Kind, v.Mode, v.Icon, v.Archived
+			}
+			sv.by[id] = a
+		}
+		seat := sg.VehicleRole
+		if seat == "" {
+			seat = "unknown"
+		}
+		d := sg.End - sg.Start
+		a.DistanceM += sg.DistanceM
+		a.DurationS += d
+		s := a.Seats[seat]
+		s.DistanceM += sg.DistanceM
+		s.DurationS += d
+		if !countedSeat[key{id, seat}] {
+			countedSeat[key{id, seat}] = true
+			s.Journeys++
+		}
+		a.Seats[seat] = s
+		if !counted[id] {
+			counted[id] = true
+			a.Journeys++
+		}
+	}
+}
+
+func (sv *statsVehicles) list() []StatsVehicle {
+	out := make([]StatsVehicle, 0, len(sv.by))
+	for _, a := range sv.by {
+		out = append(out, *a)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Other != out[j].Other {
+			return !out[i].Other // the Other row is last
+		}
+		if out[i].DistanceM != out[j].DistanceM {
+			return out[i].DistanceM > out[j].DistanceM
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
 }

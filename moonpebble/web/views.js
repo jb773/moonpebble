@@ -5,6 +5,7 @@ import { $, $$, esc, api, toast, icon, S, store, groupTrips, currentUser, fmt, d
 import { makeMap, showPeriod } from "./app.js"
 import { tripPicture, releaseThumbs } from "./tripthumbs.js"
 import { openPlaceEditor } from "./placeedit.js"
+import { mileageUrl } from "./vehicles.js"
 
 let tripMap = null
 // Every render of these pages takes a token; leaving them, or a newer render, makes the older one stale, so an
@@ -61,6 +62,24 @@ function routeSVG(route, w = 280, h = 140) {
     <circle cx="${xy[0].split(",")[0]}" cy="${xy[0].split(",")[1]}" r="4" fill="#22c55e" stroke="#fff" stroke-width="1.5"/>
     <circle cx="${xy.at(-1).split(",")[0]}" cy="${xy.at(-1).split(",")[1]}" r="4" fill="#ef4444" stroke="#fff" stroke-width="1.5"/></svg>`
 }
+// Each vehicle's share of the person's moving, split by seat, with the mileage log for it as a CSV.
+function vehiclesCard(vehicles, u, year) {
+  const seat = (v, k) => {
+    const s = v.seats?.[k]
+    return s && (s.distance_m > 0 || s.journeys) ? `${dist(s.distance_m)} <small class="muted">· ${num(s.journeys)}</small>` : `<span class="muted">—</span>`
+  }
+  const anyUnknown = vehicles.some((v) => v.seats?.unknown?.journeys)
+  const range = year ? `&from=${year}-01-01&to=${year}-12-31` : ""
+  return `<div class="card"><div class="card-head"><h2>Vehicles</h2><span class="muted text-sm">Journeys in each, by seat. A journey counts once for a vehicle.</span></div>
+    <div class="table-wrap"><table class="table table-compact veh-table"><thead><tr><th>Vehicle</th><th class="n">Distance</th><th class="n">Time</th><th class="n">Journeys</th><th class="n">Driver</th><th class="n">Passenger</th>${anyUnknown ? `<th class="n" title="Journeys where nothing says who was driving">Seat not known</th>` : ""}<th>Mileage log</th></tr></thead><tbody>
+    ${vehicles.map((v) => `<tr><td>${icon(({ cycling: "bike", motorcycle: "bike", boat: "ship", bus: "bus" })[v.mode] || "car", "w-4 muted")} ${esc(v.display || v.name)}${v.archived ? ` <small class="muted">archived</small>` : ""}</td>
+      <td class="n">${dist(v.distance_m)}</td><td class="n">${durShort(v.duration_s)}</td><td class="n">${num(v.journeys)}</td>
+      <td class="n">${seat(v, "driver")}</td><td class="n">${seat(v, "passenger")}</td>${anyUnknown ? `<td class="n">${seat(v, "unknown")}</td>` : ""}
+      <td class="whitespace-nowrap"><a class="link" href="${esc(mileageUrl(v.other ? "other" : v.id, range, u.id))}" download="moonpebble-mileage-${esc(v.other ? "other" : v.name.toLowerCase().replace(/[^a-z0-9]+/g, "-"))}.csv">CSV</a>
+        ${v.other ? "" : `<span class="muted">·</span> <a class="link" href="${esc(mileageUrl(v.id, range + "&seat=driver", u.id))}" download="moonpebble-mileage-driver.csv" title="Only the journeys you drove, for a business mileage claim">as driver</a>`}</td></tr>`).join("")}
+    </tbody></table></div></div>`
+}
+
 function modeBars(modes, total) {
   const rows = Object.entries(modes).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1])
   if (!rows.length) return `<p class="muted text-sm">No trips detected.</p>`
@@ -565,6 +584,7 @@ export async function renderStats(arg) {
         ${st.records.length ? `<h3 class="section-title">Records</h3><ul class="records">${st.records.map((r) => `<li>${icon("trophy", "w-4")}<span>${esc(r.label)}</span><b>${r.unit === "m" ? dist(r.value) : (typeof r.value === "number" ? r.value.toLocaleString() : esc(r.value)) + " " + esc(r.unit)}</b><a class="link text-sm" href="#map/day/${r.date}">${fmt.short.format(new Date(r.date + "T12:00:00Z"))}</a></li>`).join("")}</ul>` : ""}
       </div>
     </div>
+    ${haveDetails && st.vehicles?.length ? vehiclesCard(st.vehicles, u, isAll ? "" : statsRange) : ""}
     ${haveDetails && st.groups?.length ? `<div class="card"><div class="card-head"><h2>Places by group</h2><span class="muted text-sm">Places in a group count together; each keeps its own visits</span></div>
       <div class="group-grid">${st.groups.map((g) => `<div class="group-card"><div class="group-card__head"><a class="link" href="${placeHref("g", g.name, statsRange)}" title="Everything about ${esc(g.name)}"><b>${esc(g.name)}</b></a><span class="muted">${num(g.visits)} ${g.visits === 1 ? "visit" : "visits"} · ${durShort(g.duration_s)}</span></div>
         <ul class="group-card__list">${g.places.slice(0, 8).map((p) => `<li><a class="truncate link" href="${placeHref("p", p.name, statsRange)}">${esc(p.name)}</a><span class="group-card__bar"><i style="width:${Math.max(3, Math.round((p.duration_s / Math.max(1, g.duration_s)) * 100))}%"></i></span><span class="muted">${num(p.visits)}× · ${durShort(p.duration_s)}</span></li>`).join("")}</ul></div>`).join("")}</div>
@@ -586,7 +606,7 @@ export async function renderStats(arg) {
   })
   }
   draw(st, false)
-  const full = (s, d) => ({ ...s, modes: d.modes, places: d.places, groups: d.groups, countries: d.countries, cities: d.cities, geocoding_pending: d.geocoding_pending })
+  const full = (s, d) => ({ ...s, modes: d.modes, vehicles: d.vehicles, places: d.places, groups: d.groups, countries: d.countries, cities: d.cities, geocoding_pending: d.geocoding_pending })
   const summary = st
   const loadDetails = async () => {
     try {

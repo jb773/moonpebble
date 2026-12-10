@@ -5,6 +5,9 @@ Your history is never locked in. *My data → Export* has:
 - **Daily files**: a zip with one GeoJSON per local day (`2026/2026-05-31.geojson`), for one
   person or everyone, for any date range.
 - **One GeoJSON file** or **GPX** for a range.
+- **Mileage log**: a CSV with one row per journey in a vehicle (date, places, distance, vehicle, seat),
+  for one person. Pick the vehicle (all, one, or *Another vehicle*) and whether to keep only the
+  journeys they drove. See [Vehicles](Vehicles.md#mileage-log).
 - **Full backup** (administrators): every point as monthly GeoJSON files plus
   `moonpebble-backup.json` with people, places, imports, reviews, mode changes, trips and
   settings. Drop the zip on *Imports* to restore. On a fresh install it brings everything back

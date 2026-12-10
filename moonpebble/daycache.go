@@ -36,6 +36,7 @@ func userDay(st *Store, u User, dayStart time.Time, loc *time.Location, cfg Time
 	day := buildDayUntil(st, u.AllSources(), dayStart, loc, cfg, zones, geo, at)
 	dayEnd := time.Date(dayStart.Year(), dayStart.Month(), dayStart.Day()+1, 0, 0, 0, 0, loc)
 	applyReviews(&day, st.Reviews(u.ID, dayStart.Unix(), dayEnd.Unix()))
+	applyVehicleOverrides(&day, st.vehicleCat(), st.VehicleOverrides(u.ID, dayStart.Unix(), dayEnd.Unix()))
 	applyModeOverrides(&day, st.ModeOverrides(u.ID, dayStart.Unix(), dayEnd.Unix()))
 	applyNotes(&day, st.NotesIn(u.ID, dayStart.Unix(), dayEnd.Unix(), dayStart.Format("2006-01-02")), st.PlaceNotes())
 	return day
