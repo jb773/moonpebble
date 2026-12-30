@@ -63,6 +63,26 @@ func hideZoneJitter(pts []Point, zones []Zone) []Point {
 	return out
 }
 
+// holdDeparture tests one fix beyond an established stay. A coarse, slow
+// reading whose uncertainty reaches the zone is provisional. Rebuilding
+// with a second outside fix restores the original departure and its time.
+func holdDeparture(run []Point, p Point, rest []Point, lat, lon float64, cfg TimelineConfig, zones []Zone) bool {
+	if !cfg.JumpFilter || p.Acc == nil || *p.Acc <= 30 || (p.Speed != nil && *p.Speed >= 1) {
+		return false
+	}
+	if len(run) < cfg.MinPoints || p.TS-run[0].TS < stayMinFor(cfg, run) {
+		return false
+	}
+	z := matchZone(lat, lon, zones)
+	if z == nil || haversine(z.Lat, z.Lon, p.Lat, p.Lon) > z.RadiusM+*p.Acc {
+		return false
+	}
+	if other := matchZone(p.Lat, p.Lon, zones); other != nil && other != z {
+		return false
+	}
+	return len(rest) == 0 || haversine(lat, lon, rest[0].Lat, rest[0].Lon) <= cfg.StayRadiusM
+}
+
 // zoneJitter is hideZoneJitter that also says, for each fix it returns, the name of the place that held it
 // ("" for most): a fix during a stay that Home Assistant counts as at the place only because its accuracy
 // reaches it, either because it was moved to the middle of the visit, or because its position is outside

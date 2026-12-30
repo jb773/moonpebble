@@ -313,6 +313,8 @@ func zoneKind(id string) string {
 
 func placeName(e Entry) (string, string) {
 	switch {
+	case e.PlaceCorrected && e.ZoneID == "":
+		return e.Place, "place"
 	case e.Place != "":
 		return e.Place, zoneKind(e.ZoneID)
 	case e.Address != nil:
@@ -386,21 +388,30 @@ func BuildDayDistance(st *Store, sources []string, day time.Time, loc *time.Loca
 // simplify thins a [ts,lat,lon] track with Douglas-Peucker (tolerance in
 // meters) and caps it at max points.
 func simplify(track [][3]float64, tolM float64, max int) [][2]float64 {
+	thin := simplifyTrack(track, tolM, max)
+	out := make([][2]float64, len(thin))
+	for i, p := range thin {
+		out[i] = [2]float64{p[1], p[2]}
+	}
+	return out
+}
+
+func simplifyTrack(track [][3]float64, tolM float64, max int) [][3]float64 {
 	pts := make([][2]float64, len(track))
 	for i, p := range track {
 		pts[i] = [2]float64{p[1], p[2]}
 	}
 	if len(pts) <= 2 {
-		return pts
+		return append([][3]float64(nil), track...)
 	}
 	for tol := tolM; ; tol *= 1.6 {
 		keep := make([]bool, len(pts))
 		keep[0], keep[len(pts)-1] = true, true
 		dp(pts, 0, len(pts)-1, tol, keep)
-		var out [][2]float64
+		var out [][3]float64
 		for i, k := range keep {
 			if k {
-				out = append(out, pts[i])
+				out = append(out, track[i])
 			}
 		}
 		if len(out) <= max {

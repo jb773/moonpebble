@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -22,11 +23,12 @@ type VehicleOverride struct {
 	Start     int64  `json:"start"`
 	End       int64  `json:"end"`
 	VehicleID int64  `json:"vehicle"` // > 0 a vehicle, 0 not in a vehicle, -1 another vehicle
-	Role      string `json:"role"`    // "" not sure | driver | passenger
+	Precise   bool   `json:"precise,omitempty"`
+	Role      string `json:"role"` // "" not sure | driver | passenger
 }
 
 func (s *Store) VehicleOverrides(userID, from, to int64) []VehicleOverride {
-	rows, err := s.db.Query(`SELECT id, user_id, start, end, vehicle_id, role FROM vehicle_overrides WHERE user_id = ? AND end > ? AND start < ? ORDER BY start, id`, userID, from, to)
+	rows, err := s.db.Query(`SELECT id, user_id, start, end, vehicle_id, role, precise FROM vehicle_overrides WHERE user_id = ? AND end > ? AND start < ? ORDER BY start, id`, userID, from, to)
 	if err != nil {
 		return nil
 	}
@@ -34,7 +36,7 @@ func (s *Store) VehicleOverrides(userID, from, to int64) []VehicleOverride {
 	var out []VehicleOverride
 	for rows.Next() {
 		var o VehicleOverride
-		rows.Scan(&o.ID, &o.UserID, &o.Start, &o.End, &o.VehicleID, &o.Role)
+		rows.Scan(&o.ID, &o.UserID, &o.Start, &o.End, &o.VehicleID, &o.Role, &o.Precise)
 		out = append(out, o)
 	}
 	return out
@@ -43,15 +45,60 @@ func (s *Store) VehicleOverrides(userID, from, to int64) []VehicleOverride {
 // SetVehicleOverride replaces the corrections inside [start, end) with one saying vehicleID (and the seat); clear
 // only removes them (back to what the signals say).
 func (s *Store) SetVehicleOverride(userID, start, end, vehicleID int64, role string, clear bool) error {
-	if _, err := s.db.Exec(`DELETE FROM vehicle_overrides WHERE user_id = ? AND start < ? AND end > ?`, userID, end, start); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = replaceVehicle(tx, userID, start, end, vehicleID, role, clear, false); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Keep both tails when a smaller edit cuts through an existing correction.
+func replaceVehicle(tx *sql.Tx, userID, start, end, vehicleID int64, role string, clear, precise bool) error {
+	if _, err := tx.Exec(`INSERT INTO vehicle_overrides(user_id,start,end,vehicle_id,role,created,precise)
+ SELECT user_id,?,end,vehicle_id,role,created,1 FROM vehicle_overrides WHERE user_id=? AND start<? AND end>?`, end, userID, end, end); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE vehicle_overrides SET end=?,precise=1 WHERE user_id=? AND start<? AND end>?`, start, userID, start, start); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM vehicle_overrides WHERE user_id=? AND start>=? AND start<?`, userID, start, end); err != nil {
 		return err
 	}
 	if clear {
 		return nil
 	}
-	_, err := s.db.Exec(`INSERT INTO vehicle_overrides (user_id, start, end, vehicle_id, role, created) VALUES (?,?,?,?,?,?)`,
-		userID, start, end, vehicleID, role, time.Now().Unix())
+	_, err := tx.Exec(`INSERT INTO vehicle_overrides(user_id,start,end,vehicle_id,role,created,precise) VALUES(?,?,?,?,?,?,?)`, userID, start, end, vehicleID, role, time.Now().Unix(), precise)
 	return err
+}
+
+// A trip can cover only part of a leg. Split at exact edit boundaries
+// before applying the usual majority rule to each piece.
+func splitVehicleLegs(segs []Segment, overrides []VehicleOverride) []Segment {
+	for _, o := range overrides {
+		if !o.Precise {
+			continue
+		}
+		for _, cut := range []int64{o.Start, o.End} {
+			for i, sg := range segs {
+				if cut <= sg.Start || cut >= sg.End {
+					continue
+				}
+				left, right := sg, sg
+				left.End, right.Start = cut, cut
+				left.DistanceM *= float64(cut-sg.Start) / float64(sg.End-sg.Start)
+				right.DistanceM -= left.DistanceM
+				segs = append(segs, Segment{})
+				copy(segs[i+2:], segs[i+1:])
+				segs[i], segs[i+1] = left, right
+				break
+			}
+		}
+	}
+	return segs
 }
 
 // applyVehicleOverrides gives each leg a correction covers (at least half of it) the vehicle and seat the person
@@ -66,6 +113,7 @@ func applyVehicleOverrides(day *DaySummary, cat *vehicleCatalog, overrides []Veh
 		if e.Kind != "move" {
 			continue
 		}
+		e.Segments = splitVehicleLegs(e.Segments, overrides)
 		changed := false
 		for j := range e.Segments {
 			sg := &e.Segments[j]

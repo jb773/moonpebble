@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,26 +29,39 @@ type PlaceHit struct {
 
 type placeIndexEntry struct {
 	at   time.Time
-	hits []PlaceHit
+	gen  int64
+	hits func() []PlaceHit
 }
 
-var placeIndexes = struct {
+type placeIndexCache struct {
 	sync.Mutex
 	m map[int64]placeIndexEntry
-}{m: map[int64]placeIndexEntry{}}
+}
 
-const placeIndexTTL = 45 * time.Second
+const placeIndexTTL = 10 * time.Minute
 
 // placeIndex lists everything the person has visited. It is rebuilt at most every so often: a search asks on
 // every keystroke, and what it needs changes only when days do.
 func (s *Server) placeIndex(u User) []PlaceHit {
-	placeIndexes.Lock()
-	if e, ok := placeIndexes.m[u.ID]; ok && time.Since(e.at) < placeIndexTTL {
-		placeIndexes.Unlock()
-		return e.hits
+	cache := &s.placeIndexes
+	cache.Lock()
+	if cache.m == nil {
+		cache.m = make(map[int64]placeIndexEntry)
 	}
-	placeIndexes.Unlock()
+	gen := historyGen.Load()
+	entry, ok := cache.m[u.ID]
+	if !ok || entry.gen != gen || time.Since(entry.at) >= placeIndexTTL {
+		// Overlapping autocomplete requests share the same cold build.
+		entry = placeIndexEntry{at: time.Now(), gen: gen, hits: sync.OnceValue(func() []PlaceHit {
+			return s.buildPlaceIndex(u)
+		})}
+		cache.m[u.ID] = entry
+	}
+	cache.Unlock()
+	return entry.hits()
+}
 
+func (s *Server) buildPlaceIndex(u User) []PlaceHit {
 	loc := s.locNow()
 	years := s.years(u)
 	hits := []PlaceHit{}
@@ -122,9 +136,6 @@ func (s *Server) placeIndex(u User) []PlaceHit {
 			}
 		}
 	}
-	placeIndexes.Lock()
-	placeIndexes.m[u.ID] = placeIndexEntry{at: time.Now(), hits: hits}
-	placeIndexes.Unlock()
 	return hits
 }
 
@@ -185,11 +196,58 @@ func rankPlaceHits(hits []PlaceHit, text string, limit int) []PlaceHit {
 	return out
 }
 
+// Keep the shared index immutable while ranking nearby stops.
+func nearbyPlaceHits(hits []PlaceHit, lat, lon float64) []PlaceHit {
+	type candidate struct {
+		hit      PlaceHit
+		distance float64
+	}
+	var matches []candidate
+	for _, h := range hits {
+		if h.Kind != "p" {
+			continue
+		}
+		if d := haversine(lat, lon, h.Lat, h.Lon); d <= 500 {
+			matches = append(matches, candidate{h, d})
+		}
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		a, b := matches[i], matches[j]
+		if a.hit.Visits != b.hit.Visits {
+			return a.hit.Visits > b.hit.Visits
+		}
+		if a.distance != b.distance {
+			return a.distance < b.distance
+		}
+		return a.hit.Name < b.hit.Name
+	})
+	out := make([]PlaceHit, min(12, len(matches)))
+	for i := range out {
+		out[i] = matches[i].hit
+	}
+	return out
+}
+
 func (s *Server) handlePlaceSearch(w http.ResponseWriter, r *http.Request) {
 	u := s.userParam(r)
 	if u == nil {
 		httpErr(w, 400, fmt.Errorf("user required"))
 		return
 	}
-	writeJSON(w, rankPlaceHits(s.placeIndex(*u), r.URL.Query().Get("q"), 12))
+	params := r.URL.Query()
+	if q := strings.TrimSpace(params.Get("q")); q != "" {
+		writeJSON(w, rankPlaceHits(s.placeIndex(*u), q, 12))
+		return
+	}
+	if !params.Has("lat") && !params.Has("lon") {
+		writeJSON(w, []PlaceHit{})
+		return
+	}
+	lat, errLat := strconv.ParseFloat(params.Get("lat"), 64)
+	lon, errLon := strconv.ParseFloat(params.Get("lon"), 64)
+	if errLat != nil || errLon != nil || !validLatLon(lat, lon) {
+		httpErr(w, 400, fmt.Errorf("invalid location"))
+		return
+	}
+	writeJSON(w, nearbyPlaceHits(s.placeIndex(*u), lat, lon))
 }

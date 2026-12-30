@@ -38,6 +38,8 @@ func userDay(st *Store, u User, dayStart time.Time, loc *time.Location, cfg Time
 	applyReviews(&day, st.Reviews(u.ID, dayStart.Unix(), dayEnd.Unix()))
 	applyVehicleOverrides(&day, st.vehicleCat(), st.VehicleOverrides(u.ID, dayStart.Unix(), dayEnd.Unix()))
 	applyModeOverrides(&day, st.ModeOverrides(u.ID, dayStart.Unix(), dayEnd.Unix()))
+	st.inferRides(&day, u, dayStart, loc, cfg, zones, at)
+	st.applyVisitPlaces(&day, u.ID, dayStart.Unix(), dayEnd.Unix(), zones)
 	applyNotes(&day, st.NotesIn(u.ID, dayStart.Unix(), dayEnd.Unix(), dayStart.Format("2006-01-02")), st.PlaceNotes())
 	return day
 }
@@ -80,12 +82,9 @@ var dayFlight flightGroup[DaySummary]
 
 func buildCachedDay(st *Store, u User, dayStart time.Time, loc *time.Location, cfg TimelineConfig, zones []Zone, now time.Time, key string, gen int64, finished bool) DaySummary {
 	day := userDay(st, u, dayStart, loc, cfg, zones, nil, now)
-	thin := simplify(day.Track, 30, 120)
-	day.Track = make([][3]float64, len(thin))
-	for i, p := range thin {
-		day.Track[i] = [3]float64{0, p[0], p[1]}
-	}
-	if finished {
+	day.Track = simplifyTrack(day.Track, 30, 120)
+	// An arrival reported today can still change yesterday's last stay.
+	if finished && !day.awaitingArrival {
 		dayCache.mu.Lock()
 		if len(dayCache.m) > 20000 {
 			// Days from an older history can never be served again: they go first.

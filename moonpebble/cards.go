@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"log"
 	"os"
 	"path/filepath"
@@ -85,7 +86,8 @@ func installCards(ctx context.Context, ha *HA) {
 		case <-time.After(time.Second):
 		}
 	}
-	url := "/local/moonpebble/" + cardFile + "?v=" + version
+	// A rebuilt card bundle must invalidate HA's cached resource even between releases.
+	url := fmt.Sprintf("/local/moonpebble/%s?v=%s-%08x", cardFile, version, crc32.ChecksumIEEE(js))
 	raw, err := ha.CallWS(ctx, "lovelace/resources", nil)
 	if err != nil {
 		setCardState("manual", "Dashboards are in YAML mode or resources are unavailable ("+err.Error()+"). Add "+url+" as a JavaScript module resource.")

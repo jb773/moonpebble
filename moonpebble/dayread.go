@@ -52,12 +52,20 @@ func isImport(src string) bool { return len(src) >= 7 && src[:7] == "import:" }
 // fixes around the day in view, and the last believable fix before from (nil if none): what the day opens with.
 //
 // The fix before only counts when its accuracy is within maxAcc, as the day's own fixes must be.
-func (s *Store) dayPoints(sources []string, from, until int64, maxAcc float64) (pts []Point, before *Point) {
+func (s *Store) dayPoints(sources []string, from, until int64, maxAcc float64) (pts []Point, before, after *Point) {
 	if sources == nil || !glitchOn.Load() {
 		// Everyone's points, or no filter: as Points reads them, and the seed as it is.
 		s.Points(sources, from, until, func(p Point) { pts = append(pts, p) })
 		before, _ = s.PointBefore(sources, from)
-		return pts, before
+		if sources != nil {
+			for _, p := range s.pointsAround(sources, until, false, dayContext) {
+				if p.Acc == nil || *p.Acc <= maxAcc {
+					after = &p
+					break
+				}
+			}
+		}
+		return
 	}
 	var all []Point
 	all = append(all, s.pointsAround(sources, from, true, dayContext)...)
@@ -76,6 +84,8 @@ func (s *Store) dayPoints(sources []string, from, until int64, maxAcc float64) (
 			}
 		case p.TS < until:
 			pts = append(pts, p)
+		case after == nil && (p.Acc == nil || *p.Acc <= maxAcc):
+			after = &p
 		}
 	}, nil)
 	for _, p := range all {
@@ -85,5 +95,5 @@ func (s *Store) dayPoints(sources []string, from, until int64, maxAcc float64) (
 		f.push(p)
 	}
 	f.flush()
-	return pts, before
+	return
 }

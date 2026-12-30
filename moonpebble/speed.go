@@ -21,6 +21,40 @@ const peakWindowS = 30
 
 func sameSpot(a, b Point) bool { return haversine(a.Lat, a.Lon, b.Lat, b.Lon) <= sameSpotM }
 
+// recoverDepartures compacts the day's private working slice. A cached
+// position can be stamped when the phone reconnects. Only discard repeats
+// if the next fix is unreachable and an earlier copy makes it reachable.
+// Keys isolate suspect legs in the compacted track. True means repaired,
+// false means a long jump still has no credible departure.
+func recoverDepartures(pts []Point) ([]Point, map[int]bool) {
+	var recovered map[int]bool
+	out := pts[:0]
+	for _, next := range pts {
+		last := len(out) - 1
+		if last >= 0 && impossible(out[last], next) {
+			for i := last - 1; i >= 0; i-- {
+				if out[last].Source != next.Source || out[i].Source != next.Source || !sameSpot(out[i], out[last]) {
+					break
+				}
+				if impossible(out[i], next) {
+					continue
+				}
+				out = out[:i+1]
+				break
+			}
+			repaired := len(out) <= last
+			if repaired || haversine(out[last].Lat, out[last].Lon, next.Lat, next.Lon) >= minFlightM {
+				if recovered == nil {
+					recovered = make(map[int]bool)
+				}
+				recovered[len(out)-1] = repaired
+			}
+		}
+		out = append(out, next)
+	}
+	return out, recovered
+}
+
 // speedTrack is a journey's fixes as speeds should be read from them: a position written again shortly after
 // is dropped, and the journey begins at start (the moment the stop before it ended), not at the stop's last
 // fix. The leading run (the stop's own repeats) and the trailing run (arriving and sitting still) keep only

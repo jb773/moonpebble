@@ -30,7 +30,21 @@ export const num = (n) => Math.round(Number(n) || 0).toLocaleString()
 export const store = {
   get: (k, d) => { try { const v = localStorage.getItem("bc." + k); return v === null ? d : JSON.parse(v) } catch { return d } },
   // Storage can be blocked (private modes, policies) or full: the app keeps working without it.
-  set: (k, v) => { try { localStorage.setItem("bc." + k, JSON.stringify(v)) } catch {} },
+  set: (k, v) => { try { localStorage.setItem("bc." + k, JSON.stringify(v)); return true } catch { return false } },
+  // Only write fields the user touched. Another tab may have newer values,
+  // and a failed read must never turn into a write of the defaults.
+  patch(k, changes) {
+    try {
+      const raw = localStorage.getItem("bc." + k)
+      const current = raw === null ? {} : JSON.parse(raw)
+      if (!current || typeof current !== "object" || Array.isArray(current)) return false
+      return store.set(k, { ...current, ...changes })
+    } catch { return false }
+  },
+}
+
+export function storageError() {
+  toast("Couldn’t save in this browser. Check site storage permissions and available space.", "error")
 }
 
 // Flash messages, bottom-right like Dawarich's. An action adds a button

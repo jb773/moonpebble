@@ -17,7 +17,7 @@
 //
 // Nothing is hard-wired to entity ids: people are found by what the sensor
 // says it is, so renamed entities keep working.
-const VERSION = "0.6.1"
+const VERSION = "0.7.0"
 
 // ------------------------------------------------------------------ strings
 const STRINGS = {
@@ -300,7 +300,10 @@ function resolveTimeline(hass, ref, all) {
   all ??= timelineIds(hass)
   const user = st?.attributes?.moonpebble_user
   const person = ref.startsWith("person.") ? ref : st?.attributes?.person
-  return all.find((id) => (user != null && hass.states[id].attributes.moonpebble_user === user) || (person && hass.states[id].attributes.person === person)) || null
+  return all.find((id) => {
+    const a = hass.states[id].attributes
+    return user != null ? a.moonpebble_user === user : person && a.person === person
+  }) || null
 }
 
 function personFrom(hass, id) {
@@ -352,16 +355,44 @@ const meters = (a, b) => {
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2
   return 2 * 6371008 * Math.asin(Math.min(1, Math.sqrt(h)))
 }
-// How far someone is from HA's home zone; away once outside its radius (and the fix's own doubt).
-// Home Assistant's own word comes first (its person is "home"); without it, the same rule it uses for a zone:
-// outside once the distance, less the fix's doubt, is beyond the radius.
-function homeDistance(hass, pos, person) {
+// Entity IDs can be renamed independently. Resolve on tap so we also pick up
+// changes made since the card rendered. Older Place sensors lack the user ID.
+function historyEntity(hass, p, address = false) {
+  const device = hass.entities?.[p.id]?.device_id
+  const expected = p.id.replace(/_timeline$/, address ? "_address" : "_place")
+  let best = null, score = 0
+  for (const id in hass.states) {
+    if (!id.startsWith("sensor.") || id === p.id) continue
+    const a = hass.states[id].attributes
+    if (!a) continue
+    if (address) {
+      if (!("place" in a && "latitude" in a && "longitude" in a && "person" in a) || "entries" in a) continue
+    } else if (!("kind" in a && "zone" in a && "since" in a)) continue
+    const other = hass.entities?.[id]?.device_id
+    if (device && other && other !== device) continue
+    if (a.moonpebble_user != null && a.moonpebble_user !== p.a.moonpebble_user) continue
+    if (p.person && a.person && a.person !== p.person) continue
+    const rank = device && device === other ? 4 : a.moonpebble_user != null ? 3 :
+      p.person && a.person === p.person ? 2 : id === expected ? 1 : 0
+    if (rank > score) { best = id; score = rank }
+    else if (rank === score) best = null
+  }
+  return best
+}
+
+// Older timeline entities lack zone. Only then defer to HA's person state.
+function atHome(hass, p) {
+  if (p.a.moving) return false
+  if ("zone" in p.a) return p.a.zone === "zone.home"
+  const state = hass.states[p.person]?.state
+  return state && !["unknown", "unavailable"].includes(state) ? state === "home" : null
+}
+function homeDistance(hass, pos, p) {
   const home = hass.states["zone.home"]?.attributes
   if (!pos || home?.latitude == null) return null
   const m = meters(pos, { lat: +home.latitude, lon: +home.longitude })
-  const ps = person ? hass.states[person] : null
-  if (ps && !["unknown", "unavailable"].includes(ps.state)) return { m, away: ps.state !== "home" }
-  return { m, away: m - (pos.acc || 0) > (+home.radius || 100) }
+  const here = atHome(hass, p)
+  return { m, away: here == null ? m - (pos.acc || 0) > (+home.radius || 100) : !here }
 }
 const MAP_APPS = {
   google: ["Google Maps", (q) => `https://www.google.com/maps/search/?api=1&query=${q.lat},${q.lon}`],
@@ -423,6 +454,24 @@ export function appUrl(hass, hint) {
   const panels = hass?.panels || {}
   const own = Object.values(panels).find((p) => p && p.url_path && (p.url_path === slug || JSON.stringify(p.config || {}).includes(`"ingress":"${slug}"`)))
   return own ? `/${own.url_path}` : `/hassio/ingress/${slug}`
+}
+function openTimeline(hass, a) {
+  const path = appUrl(hass, a.app_path)
+  if (!path) return
+  const user = Number(a.moonpebble_user)
+  if (!Number.isSafeInteger(user) || user <= 0) return navigate(path)
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(a.date) ? a.date : ""
+  const hash = `#moonpebble/timeline/${user}/${day}`
+  // The Supervisor may redirect before mounting the same-origin ingress frame.
+  try { sessionStorage.setItem("moonpebble:timeline", JSON.stringify({ hash, at: Date.now() })) } catch {}
+  navigate(path + hash)
+}
+function tapPerson(card, p) {
+  const action = card._cfg.tap_action
+  if (!action?.action && p.a.app_path && Number(p.a.moonpebble_user) > 0) {
+    return openTimeline(card._hass, p.a)
+  }
+  runAction(card, card._hass, action, { action: "more-info", entity: p.person || p.id })
 }
 function navigate(path) {
   if (!path) return
@@ -929,7 +978,7 @@ class MoonpebblePersonCard extends BcCard {
     const stale = p.lastSeenS != null && p.lastSeenS > cfg.stale_hours * 3600
     const ring = a.moving ? w.color : stale ? "var(--disabled-text-color, #9e9e9e)" : w.color
     const pos = livePos(hass, p)
-    const hd = cfg.show_home_distance ? homeDistance(hass, pos, p.person) : null
+    const hd = cfg.show_home_distance ? homeDistance(hass, pos, p) : null
     this.shadowRoot.querySelector("ha-card")?.setAttribute("data-size", cfg.size)
     const status = this._status(hass, t, f, p, hd, w, stale)
     const chips = this._vitals(hass, t, f, p, hd, w)
@@ -993,14 +1042,12 @@ class MoonpebblePersonCard extends BcCard {
     this.set("foot", a.app_path ? `<button class="btn" data-act="open"><ha-icon icon="mdi:open-in-new"></ha-icon>${esc(t("open_timeline"))}</button>` : "")
     this.shadowRoot.querySelector(".foot").style.display = a.app_path ? "" : "none"
   }
-  // The line under the name. At home: since when (Home Assistant decides both, so a stray fix cannot restart the clock).
-  // Elsewhere: what they are doing, with how far from home. A tap opens the home/away history.
+  // Use the same arrival as the Place sensor even if HA's person briefly went away.
+  // Elsewhere: what they are doing, with how far from home. A tap opens Place history.
   _status(hass, t, f, p, hd, w, stale) {
     const a = p.a
-    const ps = p.person ? hass.states[p.person] : null
-    const known = ps && !["unknown", "unavailable"].includes(ps.state)
-    const isHome = !a.moving && (known ? ps.state === "home" : !!hd && !hd.away)
-    const sinceMs = known ? Date.parse(ps.last_changed) : a.place_since ? new Date(a.place_since).getTime() : NaN
+    const isHome = atHome(hass, p) ?? (!!hd && !hd.away)
+    const sinceMs = Date.parse("zone" in a ? a.place_since : hass.states[p.person]?.last_changed || a.place_since)
     const since = isHome && Number.isFinite(sinceMs) && this._cfg.show_since ? sinceText(t, f, sinceMs) : ""
     const warn = stale ? `<span class="chip warn"><ha-icon icon="mdi:clock-alert-outline"></ha-icon>${esc(ago(f, t, p.lastSeenS))}</span>` : ""
     let icon, v, l
@@ -1010,7 +1057,7 @@ class MoonpebblePersonCard extends BcCard {
       if (hd?.away) l = [l, `${distance(f, hd.m, p.unit)} ${t("from_home_short")}`].filter(Boolean).join(" · ")
     }
     const c = isHome ? "var(--success-color, #43a047)" : w.color
-    return `<div class="status" style="--c:${c}"${hd ? ` data-act="home" role="button" tabindex="0" title="${esc(t("history"))}"` : ""}><ha-icon icon="${icon}"></ha-icon><span class="sv">${esc(v)}</span>${l ? `<span class="sl">${esc(l)}</span>` : ""}${warn}</div>`
+    return `<div class="status" style="--c:${c}" data-act="ent:place" role="button" tabindex="0" title="${esc(t("history"))}"><ha-icon icon="${icon}"></ha-icon><span class="sv">${esc(v)}</span>${l ? `<span class="sl">${esc(l)}</span>` : ""}${warn}</div>`
   }
   // Small chips under the name: the battery and the Wi-Fi. Each is there only when it has something to say.
   _vitals(hass, t, f, p, hd, w) {
@@ -1059,12 +1106,12 @@ class MoonpebblePersonCard extends BcCard {
     if (!address && !pos && !named) return ""
     const parts = []
     if (named) parts.push(`<div class="pname" data-act="ent:place" role="button" tabindex="0" title="${esc(t("history"))}" style="--c:${placeColor(hass, named, p.a.place_kind)}"><ha-icon icon="${placeIcon(hass, named, p.a.place_kind)}"></ha-icon><b>${esc(named)}</b></div>`)
-    if (address) parts.push(`<div class="addr" data-act="ent:address" role="button" tabindex="0" title="${esc(t("history"))}"><ha-icon icon="mdi:map-marker-outline"></ha-icon><span>${esc(address)}</span></div>`)
+    if (address) parts.push(`<div class="addr" data-act="${own ? "ent:custom-address" : "ent:address"}" role="button" tabindex="0" title="${esc(t("history"))}"><ha-icon icon="mdi:map-marker-outline"></ha-icon><span>${esc(address)}</span></div>`)
     if (pos) {
       // One line of facts: coordinates, how sure, how far from home (left out at home, where it says nothing).
       const acc = pos.acc ? (p.unit === "mi" ? `${f.num(pos.acc * 3.28084, 0)} ft` : `${f.num(pos.acc, 0)} m`) : ""
       // Distance from home is in the header when that is on; here only when it is not.
-      const hd = cfg.show_home_distance ? null : homeDistance(hass, pos, p.person)
+      const hd = cfg.show_home_distance ? null : homeDistance(hass, pos, p)
       const away = hd?.away, fromHome = hd?.m
       const app = MAP_APPS[cfg.map_link]
       parts.push(`<div class="co"><ha-icon icon="mdi:crosshairs-gps" title="${esc(t("coords"))}"></ha-icon>
@@ -1099,17 +1146,19 @@ class MoonpebblePersonCard extends BcCard {
   onAct(act) {
     const p = this._p
     if (!p) return
-    if (act === "head") runAction(this, this._hass, this._cfg.tap_action, { action: "more-info", entity: p.person || p.id })
-    if (act === "open") navigate(appUrl(this._hass, p.a.app_path))
+    if (act === "head") tapPerson(this, p)
+    if (act === "open") openTimeline(this._hass, p.a)
     if (act === "fit") this.region("map")?._bcFit?.()
+    if (act === "ent:custom-address") {
+      runAction(this, this._hass, undefined, { action: "more-info", entity: this._cfg.address_entity })
+    }
     if (act === "ent:place" || act === "ent:address") {
-      // Their place and address sensors keep the history; the timeline sensor stands in if those are not there.
-      const base = p.id.replace(/_timeline$/, "")
-      const want = `${base}_${act.slice(4)}`
-      const entity = this._hass.states[want] ? want : this._hass.states[`${base}_place`] ? `${base}_place` : p.id
+      const entity = (act === "ent:address" && historyEntity(this._hass, p, true)) || historyEntity(this._hass, p)
+      if (!entity) return fire(this, "hass-notification", {
+        message: translator(this._hass)("not_found", { entity: "Moonpebble Place" }),
+      })
       runAction(this, this._hass, undefined, { action: "more-info", entity })
     }
-    if (act === "home") runAction(this, this._hass, undefined, { action: "more-info", entity: p.person || p.id })
     if (act.startsWith("vit:")) {
       const ent = this._vit?.[act.slice(4)]
       if (ent) runAction(this, this._hass, undefined, { action: "more-info", entity: ent })
@@ -1172,9 +1221,8 @@ class MoonpebblePeopleCard extends BcCard {
     const cfg = this._cfg
     const ppl = this._ppl = peopleOf(hass, cfg)
     if (!ppl.length) return this.warn(esc(t("no_people")))
-    const home = ppl.filter((p) => !p.a.moving && p.a.place_kind === "zone" && p.a.zone === "zone.home").length
     const homeByName = hass.states["zone.home"]?.attributes?.friendly_name
-    const nHome = ppl.filter((p) => !p.a.moving && homeByName && p.a.place === homeByName).length || home
+    const nHome = ppl.filter((p) => atHome(hass, p) ?? (homeByName && p.a.place === homeByName)).length
     this.set("sum", cfg.show_summary && ppl.length > 1 ? `<div class="sum"><span class="chip" style="--c:var(--success-color,#43a047)"><ha-icon icon="mdi:home"></ha-icon>${esc(t("home_n", { n: nHome }))}</span><span class="chip idle"><ha-icon icon="mdi:walk"></ha-icon>${esc(t("away_n", { n: ppl.length - nHome }))}</span></div>` : "")
     const item = (p) => {
       const w = whereOf(hass, p, t, f), a = p.a
@@ -1200,7 +1248,7 @@ class MoonpebblePeopleCard extends BcCard {
   onAct(act) {
     if (!act.startsWith("p:")) return
     const p = this._ppl?.find((x) => x.id === act.slice(2))
-    if (p) runAction(this, this._hass, this._cfg.tap_action, { action: "more-info", entity: p.person || p.id })
+    if (p) tapPerson(this, p)
   }
 }
 
@@ -1249,12 +1297,16 @@ class MoonpebbleDayCard extends BcCard {
     const legend = [...models.flatMap(({ d }) => d.totals).reduce((m, x) => m.set(x.name, { ...x, secs: (m.get(x.name)?.secs || 0) + x.secs }), new Map()).values()].sort((a, b) => b.secs - a.secs).slice(0, 6)
     const nowLeft = models.find((m) => m.d.now != null)?.d.now
     this.set("body", `
-      <div class="strips">${models.map(({ p, d }) => `<div class="who" style="--c:${esc(p.color)}">${cfg.show_names ? `<div class="nm"><span class="dotp"></span>${esc(p.name)}</div>` : `<div class="avatar" style="width:28px;height:28px;font-size:11px;--c:${esc(p.color)}">${esc(initials(p.name))}</div>`}
+      <div class="strips">${models.map(({ p, d }) => `<div class="who" data-act="p:${esc(p.id)}" role="button" tabindex="0" aria-label="${esc(p.name)}" style="--c:${esc(p.color)}">${cfg.show_names ? `<div class="nm"><span class="dotp"></span>${esc(p.name)}</div>` : `<div class="avatar" style="width:28px;height:28px;font-size:11px;--c:${esc(p.color)}">${esc(initials(p.name))}</div>`}
           <div class="strip">${d.segs.map((s) => this._seg(hass, t, f, s, p)).join("")}</div></div>`).join("")}
         ${nowLeft != null ? `<div style="position:absolute;left:calc(${cfg.show_names ? 64 : 28}px + 10px);right:0;top:0;bottom:0;pointer-events:none"><i class="nowline" style="left:${nowLeft * 100}%"></i></div>` : ""}</div>
       <div class="axisrow"><span></span><div class="axis">${hours.map((h) => `<span style="left:${(h / 24) * 100}%">${esc(f.hour.format(new Date(Date.UTC(2000, 0, 1, h % 24))).replace(/\s?(AM|PM)/i, (m) => m.trim().toLowerCase()))}</span>`).join("")}</div></div>
       ${cfg.show_legend && legend.length ? `<div class="legend">${legend.map((x) => `<span style="--c:${placeColor(hass, x.name, x.kind)}"><i></i>${esc(x.name)}</span>`).join("")}<span style="--c:${modeColor("unknown", isDark(hass))}"><i></i>${esc(t("moving_label"))}</span></div>` : ""}`)
     this.bindTips(this.region("body"))
+  }
+  onAct(act) {
+    const p = this._ppl?.find(p => act === "p:" + p.id)
+    if (p) tapPerson(this, p)
   }
   _seg(hass, t, f, s, p) { return MoonpebblePersonCard.prototype._seg.call(this, hass, t, f, s, p) }
 }

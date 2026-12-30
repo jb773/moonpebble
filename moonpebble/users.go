@@ -13,15 +13,16 @@ import (
 // Home Assistant person and any imported sources; an admin manages them.
 
 type User struct {
-	ID       int64    `json:"id"`
-	Name     string   `json:"name"`
-	Person   string   `json:"person"`     // person.* entity, may be empty
-	HAUserID string   `json:"ha_user_id"` // HA auth user behind the person
-	Color    string   `json:"color"`
-	Sources  []string `json:"sources"` // extra sources (imports, device trackers)
-	Points   int64    `json:"points"`
-	Last     int64    `json:"last"`
-	Picture  string   `json:"picture,omitempty"` // the Home Assistant person's profile picture
+	ID        int64    `json:"id"`
+	Name      string   `json:"name"`
+	Person    string   `json:"person"`     // person.* entity, may be empty
+	HAUserID  string   `json:"ha_user_id"` // HA auth user behind the person
+	Color     string   `json:"color"`
+	Sources   []string `json:"sources"` // extra sources (imports, device trackers)
+	Points    int64    `json:"points"`
+	Last      int64    `json:"last"`
+	Incognito bool     `json:"incognito"`
+	Picture   string   `json:"picture,omitempty"` // the Home Assistant person's profile picture
 }
 
 var userColors = []string{"#6366f1", "#ec4899", "#14b8a6", "#f59e0b", "#8b5cf6", "#ef4444", "#22c55e", "#0ea5e9"}
@@ -29,14 +30,14 @@ var userColors = []string{"#6366f1", "#ec4899", "#14b8a6", "#f59e0b", "#8b5cf6",
 // Users is every person with their sources, without point counts (cheap: the users tables only).
 // UsersWithCounts adds how many points each has, for the People page.
 func (s *Store) Users() ([]User, error) {
-	rows, err := s.db.Query(`SELECT id, name, COALESCE(person, ''), COALESCE(ha_user_id, ''), color FROM users ORDER BY id`)
+	rows, err := s.db.Query(`SELECT id, name, COALESCE(person, ''), COALESCE(ha_user_id, ''), color, EXISTS(SELECT 1 FROM incognito WHERE user_id=users.id AND until IS NULL) FROM users ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	var out []User
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Name, &u.Person, &u.HAUserID, &u.Color); err != nil {
+		if err := rows.Scan(&u.ID, &u.Name, &u.Person, &u.HAUserID, &u.Color, &u.Incognito); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -204,7 +205,10 @@ func (s *Store) DeleteUser(id int64) (found bool, err error) {
 		return false, nil
 	}
 	for _, q := range []string{
+		`DELETE FROM private_points WHERE user_id = ?`,
+		`DELETE FROM incognito WHERE user_id = ?`,
 		`DELETE FROM user_sources WHERE user_id = ?`,
+		`DELETE FROM visit_places WHERE user_id = ?`,
 		`DELETE FROM visit_reviews WHERE user_id = ?`,
 		`DELETE FROM mode_overrides WHERE user_id = ?`,
 		`DELETE FROM trips WHERE user_id = ?`,

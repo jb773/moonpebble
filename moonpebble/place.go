@@ -639,6 +639,17 @@ func (s *Server) knownPlaceName(u User, pq placeQuery) bool {
 				return true
 			}
 		}
+		// A visit-only label need not exist in saved places or the top 20.
+		rows, err := s.st.db.Query("SELECT DISTINCT label FROM visit_places WHERE user_id=? AND label<>''", u.ID)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var label string
+				if rows.Scan(&label) == nil && eq(label, pq.place) {
+					return true
+				}
+			}
+		}
 	}
 	if pq.group != "" {
 		if eq(pq.group, "home") {

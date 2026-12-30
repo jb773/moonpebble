@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS vehicles (
   ha_events INTEGER NOT NULL DEFAULT 1,
   no_seat_guess INTEGER NOT NULL DEFAULT 0,
   confirm_s INTEGER NOT NULL DEFAULT 180,
-  usual_first INTEGER NOT NULL DEFAULT 0
+  usual_first INTEGER NOT NULL DEFAULT 0,
+  no_ride_along INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS vehicle_rules (
   id           INTEGER PRIMARY KEY,
@@ -83,6 +84,7 @@ CREATE TABLE IF NOT EXISTS vehicle_people (
   vehicle_id INTEGER NOT NULL,
   user_id    INTEGER NOT NULL,
   role       TEXT    NOT NULL DEFAULT 'either', -- drives | rides | either
+  ride_along INTEGER, -- NULL inherits the vehicle default
   PRIMARY KEY (vehicle_id, user_id)
 );
 ` + vehicleSeatSchema
@@ -90,6 +92,9 @@ CREATE TABLE IF NOT EXISTS vehicle_people (
 // vehicleMigrations add the phase 2 columns to a vehicles table made by phase 1 (a duplicate column is not an error
 // worth stopping for: the statement just fails).
 var vehicleMigrations = []string{
+	`ALTER TABLE vehicles ADD COLUMN no_ride_along INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE vehicle_people ADD COLUMN ride_along INTEGER`,
+	`ALTER TABLE vehicle_overrides ADD COLUMN precise INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE vehicles ADD COLUMN slug TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE vehicles ADD COLUMN ha_device INTEGER NOT NULL DEFAULT 1`,
 	`ALTER TABLE vehicles ADD COLUMN ha_events INTEGER NOT NULL DEFAULT 1`,
@@ -126,6 +131,7 @@ type Vehicle struct {
 	// the built-in guesses (the strong signal, who usually drives it) off, for the cases the rules leave open.
 	SeatRules   []SeatRule `json:"seat_rules"`
 	NoSeatGuess bool       `json:"no_seat_guess"`
+	NoRideAlong bool       `json:"no_ride_along"` // disable GPS matching by default for this vehicle
 	// UsualFirst reverses the guess when two people are in it: the one who usually drives it before the one on the
 	// strong connection, for a car where it is almost always the same person at the wheel, whichever phone connected.
 	UsualFirst bool `json:"usual_first"`
@@ -135,10 +141,11 @@ type Vehicle struct {
 	ConfirmS int `json:"confirm_s"`
 }
 
-// VehiclePerson says who usually drives a vehicle: drives | rides | either (the default, which changes nothing).
+// VehiclePerson stores a usual seat and optional GPS preference for one vehicle.
 type VehiclePerson struct {
-	UserID int64  `json:"user_id"`
-	Role   string `json:"role"`
+	UserID    int64  `json:"user_id"`
+	Role      string `json:"role"`
+	RideAlong *bool  `json:"ride_along,omitempty"` // nil inherits the vehicle default
 }
 
 var vehiclePeopleRoles = map[string]bool{"drives": true, "rides": true, "either": true}
@@ -214,7 +221,7 @@ func (v *Vehicle) normalize() {
 		if p.Role == "" {
 			p.Role = "either"
 		}
-		if seen[p.UserID] || p.Role == "either" && vehiclePeopleRoles[p.Role] {
+		if seen[p.UserID] || p.Role == "either" && p.RideAlong == nil {
 			continue // "either" is the default: nothing to store
 		}
 		seen[p.UserID] = true
@@ -299,7 +306,7 @@ func (v Vehicle) validate(userExists func(int64) bool) error {
 			return fmt.Errorf("unknown role %q: usually drives, usually rides or either", p.Role)
 		}
 		if !userExists(p.UserID) {
-			return fmt.Errorf("pick a person who exists for who usually drives")
+			return fmt.Errorf("pick an existing person for vehicle preferences")
 		}
 	}
 	return nil
@@ -313,7 +320,7 @@ type vehicleCatalog struct {
 	vehicles map[int64]Vehicle          // archived ones included: history keeps their names
 	byUser   map[int64][]VehicleRule    // enabled rules of vehicles still in use
 	watched  []string                   // the entities those rules read
-	people   map[int64]map[int64]string // vehicle -> person -> drives | rides (who usually drives it; either is not stored)
+	people   map[int64]map[int64]string // vehicle -> person -> drives | rides | either
 }
 
 // usually is what the person usually does in the vehicle: drives, rides or either.
@@ -365,7 +372,7 @@ func (s *Store) reloadVehicles() *vehicleCatalog {
 }
 
 func (s *Store) Vehicles() ([]Vehicle, error) {
-	rows, err := s.db.Query(`SELECT id, name, kind, mode, influence, make, model, year, color, display, icon, max_kmh, archived, slug, ha_device, ha_events, no_seat_guess, confirm_s, usual_first FROM vehicles ORDER BY archived, name COLLATE NOCASE, id`)
+	rows, err := s.db.Query(`SELECT id, name, kind, mode, influence, make, model, year, color, display, icon, max_kmh, archived, slug, ha_device, ha_events, no_seat_guess, confirm_s, usual_first, no_ride_along FROM vehicles ORDER BY archived, name COLLATE NOCASE, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -373,7 +380,7 @@ func (s *Store) Vehicles() ([]Vehicle, error) {
 	idx := map[int64]int{}
 	for rows.Next() {
 		var v Vehicle
-		if err := rows.Scan(&v.ID, &v.Name, &v.Kind, &v.Mode, &v.Influence, &v.Make, &v.Model, &v.Year, &v.Color, &v.Display, &v.Icon, &v.MaxKmh, &v.Archived, &v.Slug, &v.HADevice, &v.HAEvents, &v.NoSeatGuess, &v.ConfirmS, &v.UsualFirst); err != nil {
+		if err := rows.Scan(&v.ID, &v.Name, &v.Kind, &v.Mode, &v.Influence, &v.Make, &v.Model, &v.Year, &v.Color, &v.Display, &v.Icon, &v.MaxKmh, &v.Archived, &v.Slug, &v.HADevice, &v.HAEvents, &v.NoSeatGuess, &v.ConfirmS, &v.UsualFirst, &v.NoRideAlong); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -414,7 +421,7 @@ func (s *Store) Vehicles() ([]Vehicle, error) {
 	if err := s.loadSeatRules(out, idx); err != nil {
 		return out, err
 	}
-	pr, err := s.db.Query(`SELECT vehicle_id, user_id, role FROM vehicle_people ORDER BY user_id`)
+	pr, err := s.db.Query(`SELECT vehicle_id, user_id, role, ride_along FROM vehicle_people ORDER BY user_id`)
 	if err != nil {
 		return out, err
 	}
@@ -422,7 +429,7 @@ func (s *Store) Vehicles() ([]Vehicle, error) {
 	for pr.Next() {
 		var vid int64
 		var p VehiclePerson
-		if err := pr.Scan(&vid, &p.UserID, &p.Role); err != nil {
+		if err := pr.Scan(&vid, &p.UserID, &p.Role, &p.RideAlong); err != nil {
 			return out, err
 		}
 		if i, ok := idx[vid]; ok {
@@ -467,15 +474,15 @@ func (s *Store) SaveVehicle(v Vehicle) (int64, error) {
 		// The slug names the entities in Home Assistant: made from the name now and kept, so renaming a vehicle
 		// does not rename them.
 		v.Slug = vehicleSlug(v.Name, taken)
-		res, err := tx.Exec(`INSERT INTO vehicles (name, kind, mode, influence, make, model, year, color, display, icon, max_kmh, archived, created, slug, ha_device, ha_events, no_seat_guess, confirm_s, usual_first) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			v.Name, v.Kind, v.Mode, v.Influence, v.Make, v.Model, v.Year, v.Color, v.Display, v.Icon, v.MaxKmh, v.Archived, time.Now().Unix(), v.Slug, v.HADevice, v.HAEvents, v.NoSeatGuess, v.ConfirmS, v.UsualFirst)
+		res, err := tx.Exec(`INSERT INTO vehicles (name, kind, mode, influence, make, model, year, color, display, icon, max_kmh, archived, created, slug, ha_device, ha_events, no_seat_guess, confirm_s, usual_first, no_ride_along) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			v.Name, v.Kind, v.Mode, v.Influence, v.Make, v.Model, v.Year, v.Color, v.Display, v.Icon, v.MaxKmh, v.Archived, time.Now().Unix(), v.Slug, v.HADevice, v.HAEvents, v.NoSeatGuess, v.ConfirmS, v.UsualFirst, v.NoRideAlong)
 		if err != nil {
 			return 0, err
 		}
 		v.ID, _ = res.LastInsertId()
 	} else {
-		res, err := tx.Exec(`UPDATE vehicles SET name=?, kind=?, mode=?, influence=?, make=?, model=?, year=?, color=?, display=?, icon=?, max_kmh=?, archived=?, ha_device=?, ha_events=?, no_seat_guess=?, confirm_s=?, usual_first=? WHERE id=?`,
-			v.Name, v.Kind, v.Mode, v.Influence, v.Make, v.Model, v.Year, v.Color, v.Display, v.Icon, v.MaxKmh, v.Archived, v.HADevice, v.HAEvents, v.NoSeatGuess, v.ConfirmS, v.UsualFirst, v.ID)
+		res, err := tx.Exec(`UPDATE vehicles SET name=?, kind=?, mode=?, influence=?, make=?, model=?, year=?, color=?, display=?, icon=?, max_kmh=?, archived=?, ha_device=?, ha_events=?, no_seat_guess=?, confirm_s=?, usual_first=?, no_ride_along=? WHERE id=?`,
+			v.Name, v.Kind, v.Mode, v.Influence, v.Make, v.Model, v.Year, v.Color, v.Display, v.Icon, v.MaxKmh, v.Archived, v.HADevice, v.HAEvents, v.NoSeatGuess, v.ConfirmS, v.UsualFirst, v.NoRideAlong, v.ID)
 		if err != nil {
 			return 0, err
 		}
@@ -506,7 +513,7 @@ func (s *Store) SaveVehicle(v Vehicle) (int64, error) {
 		}
 	}
 	for _, p := range v.People {
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO vehicle_people (vehicle_id, user_id, role) VALUES (?,?,?)`, v.ID, p.UserID, p.Role); err != nil {
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO vehicle_people (vehicle_id, user_id, role, ride_along) VALUES (?,?,?,?)`, v.ID, p.UserID, p.Role, p.RideAlong); err != nil {
 			return 0, err
 		}
 	}

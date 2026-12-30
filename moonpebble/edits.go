@@ -24,6 +24,7 @@ type pointRow struct {
 	Acc      *float64 `json:"acc,omitempty"`
 	Speed    *float64 `json:"speed,omitempty"`
 	Batt     *float64 `json:"batt,omitempty"`
+	AfterTS  int64    `json:"after_ts,omitempty"`
 	Activity string   `json:"activity,omitempty"`
 }
 
@@ -55,6 +56,18 @@ func (s *Store) pointRows(where string, args ...any) ([]pointRow, error) {
 }
 
 func (s *Store) recordEdit(tx *sql.Tx, kind, summary string, rows []pointRow) (int64, error) {
+	// Keep the first measurement independently of the bounded undo log.
+	for _, p := range rows {
+		original := p
+		original.AfterTS = 0
+		data, err := json.Marshal(original)
+		if err != nil {
+			return 0, err
+		}
+		if _, err = tx.Exec(`INSERT OR IGNORE INTO original_points(source,ts,current_ts,data) VALUES(?,?,?,?)`, p.Source, p.TS, p.TS, string(data)); err != nil {
+			return 0, err
+		}
+	}
 	b, _ := json.Marshal(rows)
 	res, err := tx.Exec(`INSERT INTO point_edits (created, kind, summary, count, data) VALUES (?,?,?,?,?)`, time.Now().Unix(), kind, summary, len(rows), string(b))
 	if err != nil {
@@ -121,6 +134,10 @@ func (s *Store) DeletePoints(rows []pointRow, summary string) (int64, error) {
 }
 
 func (s *Store) MovePoint(id int64, lat, lon float64) (int64, error) {
+	return s.editPoint(id, &lat, &lon, nil)
+}
+
+func (s *Store) editPoint(id int64, lat, lon *float64, ts *int64) (int64, error) {
 	rows, err := s.pointRows(`id = ?`, id)
 	if err != nil || len(rows) == 0 {
 		return 0, fmt.Errorf("no such point")
@@ -130,14 +147,35 @@ func (s *Store) MovePoint(id int64, lat, lon float64) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	eid, err := s.recordEdit(tx, "move", "Moved a point", rows)
+	p := rows[0]
+	if lat != nil {
+		p.Lat, p.Lon = *lat, *lon
+	}
+	if ts != nil {
+		p.TS = *ts
+	}
+	rows[0].AfterTS = p.TS
+	eid, err := s.recordEdit(tx, "move", "Edited a point", rows)
 	if err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec(`UPDATE points SET lat = ?, lon = ? WHERE id = ?`, lat, lon, id); err != nil {
+	if err := replacePoint(tx, p, rows[0].TS); err != nil {
 		return 0, err
 	}
 	return eid, tx.Commit()
+}
+
+func replacePoint(tx *sql.Tx, p pointRow, previous int64) error {
+	res, err := tx.Exec(`UPDATE points SET lat=?,lon=?,ts=? WHERE id=? AND source=? AND ts=?
+ AND NOT EXISTS(SELECT 1 FROM original_points WHERE source=? AND ts=? AND current_ts<>?)`, p.Lat, p.Lon, p.TS, p.ID, p.Source, previous, p.Source, p.TS, previous)
+	if err != nil {
+		return fmt.Errorf("cannot edit point at that time: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fmt.Errorf("point changed or timestamp already in use")
+	}
+	_, err = tx.Exec(`UPDATE original_points SET current_ts=? WHERE source=? AND current_ts=?`, p.TS, p.Source, previous)
+	return err
 }
 
 func (s *Store) Edits(limit int) []EditInfo {
@@ -174,8 +212,10 @@ func (s *Store) UndoEdit(id int64) error {
 	// a row is found by what it is, its source and second, never by its old id alone.
 	for _, p := range rows {
 		if kind == "move" {
-			// Only the very point that was moved: same id, source and time. If it is gone, so be it.
-			if _, err := tx.Exec(`UPDATE points SET lat = ?, lon = ? WHERE id = ? AND source = ? AND ts = ?`, p.Lat, p.Lon, p.ID, p.Source, p.TS); err != nil {
+			if p.AfterTS == 0 {
+				p.AfterTS = p.TS
+			}
+			if err := replacePoint(tx, p, p.AfterTS); err != nil {
 				return err
 			}
 			continue
@@ -254,14 +294,18 @@ func (s *Server) handleDeletePoints(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleMovePoint(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	var in struct {
-		Lat float64 `json:"lat"`
-		Lon float64 `json:"lon"`
+		TS  *int64   `json:"ts"`
+		Lat *float64 `json:"lat"`
+		Lon *float64 `json:"lon"`
 	}
-	if err != nil || json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody)).Decode(&in) != nil || !validLatLon(in.Lat, in.Lon) {
-		httpErr(w, 400, fmt.Errorf("lat and lon required"))
+	decodeErr := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody)).Decode(&in)
+	invalidCoords := (in.Lat == nil) != (in.Lon == nil) || in.Lat != nil && !validLatLon(*in.Lat, *in.Lon)
+	invalidTime := in.TS != nil && (*in.TS <= 0 || *in.TS > 253402300799)
+	if err != nil || decodeErr != nil || invalidCoords || invalidTime || in.TS == nil && in.Lat == nil {
+		httpErr(w, 400, fmt.Errorf("supply valid lat and lon or a timestamp in seconds"))
 		return
 	}
-	eid, err := s.st.MovePoint(id, in.Lat, in.Lon)
+	eid, err := s.st.editPoint(id, in.Lat, in.Lon, in.TS)
 	if err != nil {
 		httpErr(w, 400, err)
 		return

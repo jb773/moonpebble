@@ -2,10 +2,11 @@
 // My data menu, minus photos, sharing and cloud.
 import { $, $$, esc, api, toast, icon, S, currentUser, fmt, avatar, pretty, ymdOf, addDays, dayBounds, speed, dist, durShort, len, lenUnit, lenFromM, lenToM, groupColor, loader, num } from "./util.js"
 import { openPlaceEditor } from "./placeedit.js"
+import { renderVehicleStats } from "./vehicles.js"
 import { noteDialog } from "./notes.js"
 import { afterDataChange, showPeriod, showPlace } from "./app.js"
 
-const TABS = { imports: "Imports", export: "Export", points: "Points", places: "Places", notes: "Notes", people: "People" }
+const TABS = { imports: "Imports", export: "Export", points: "Points", places: "Places", notes: "Notes", vehicles: "Vehicle stats", people: "People" }
 let tab = "imports"
 // The tabs share #data-body. Each render takes a token; a slower one that a newer render (another tab, another
 // person) has overtaken stops after its next await instead of painting over the tab now shown.
@@ -26,6 +27,7 @@ export async function renderData(which = tab) {
     else if (tab === "points") await renderPoints(body, live)
     else if (tab === "places") await renderPlaces(body, live)
     else if (tab === "notes") await renderNotes(body, live)
+    else if (tab === "vehicles") await renderVehicleStats(body, live)
     else await renderPeople(body, live)
   } catch (e) {
     if (!live()) return

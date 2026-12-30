@@ -3,7 +3,7 @@
 // photo services is not here; Home Assistant takes the place of Integrations.
 import { themeMode, setThemeMode, resolveTheme } from "./theme.js"
 import { vehiclesTab, forgetVehicleCaches } from "./vehicles.js"
-import { $, $$, api, esc, icon, S, store, toast, setupFormatters, MODES, DATE_FORMATS, formatDate, len, lenUnit, lenFromM, lenToM, unit, FONTS, applyChrome, isMi, speedUnit } from "./util.js"
+import { $, $$, api, esc, icon, S, store, storageError, toast, setupFormatters, MODES, DATE_FORMATS, formatDate, len, lenUnit, lenFromM, lenToM, unit, FONTS, applyChrome, isMi, speedUnit } from "./util.js"
 
 const TABS = { general: "General", processing: "Data processing", "home-assistant": "Home Assistant", vehicles: "Vehicles", services: "Services", sensors: "Sensors" }
 const ALIASES = { integrations: "home-assistant", ha: "home-assistant" } // where these used to be
@@ -111,12 +111,28 @@ async function general(body) {
     $("#g-example").textContent = `${date || new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" }).format(sample)}, ${t}`
   }
   example()
+  // Leave unrelated edits (such as a partially typed tile URL) alone.
+  const refreshPrefs = () => {
+    for (const key of ["date", "time", "week", "font"]) $("#g-" + key).value = S.prefs[key]
+    $("#g-trips").checked = S.prefs.trips
+    $("#g-map-theme").checked = S.prefs.mapTheme
+    $("#g-localtime").checked = S.prefs.localTime
+    preview()
+    example()
+  }
+  body.addEventListener("prefs:refresh", refreshPrefs)
   const savePref = (patch) => {
+    if (!store.patch("prefs", patch)) {
+      storageError()
+      refreshPrefs()
+      return false
+    }
     S.prefs = { ...S.prefs, ...patch }
-    store.set("prefs", S.prefs)
     setupFormatters()
+    if ("week" in patch) document.dispatchEvent(new CustomEvent("week:changed"))
     example()
     toast("Saved", "success")
+    return true
   }
   const themeNote = () => {
     const r = resolveTheme()
@@ -125,11 +141,11 @@ async function general(body) {
       : "The theme stays as you chose it. The sun/moon button in the navbar switches it too."
   }
   themeNote()
-  $("#g-theme").onchange = (e) => { setThemeMode(e.target.value); themeNote(); toast("Saved", "success") }
-  $("#g-map-theme").onchange = (e) => { savePref({ mapTheme: e.target.checked }); if (e.target.checked) document.dispatchEvent(new CustomEvent("theme:resync")) }
+  $("#g-theme").onchange = (e) => { if (setThemeMode(e.target.value)) toast("Saved", "success"); else e.target.value = themeMode(); themeNote() }
+  $("#g-map-theme").onchange = (e) => { if (savePref({ mapTheme: e.target.checked }) && e.target.checked) document.dispatchEvent(new CustomEvent("theme:resync")) }
   const preview = () => { $("#g-font-preview").style.fontFamily = (FONTS[S.prefs.font] || FONTS.figtree).stack || "" }
   preview()
-  $("#g-font").onchange = (e) => { S.prefs = { ...S.prefs, font: e.target.value }; store.set("prefs", S.prefs); applyChrome(); preview(); toast("Saved", "success") }
+  $("#g-font").onchange = (e) => { if (savePref({ font: e.target.value })) { applyChrome(); preview() } }
   if (admin) $("#g-debadge").onchange = async (e) => {
     try {
       const app = await api("api/settings/app")
@@ -141,18 +157,19 @@ async function general(body) {
   }
   $("#g-date").onchange = (e) => savePref({ date: e.target.value })
   $("#g-time").onchange = (e) => savePref({ time: e.target.value })
-  $("#g-week").onchange = (e) => { savePref({ week: e.target.value }); setTimeout(() => location.reload(), 400) }
+  $("#g-week").onchange = (e) => { savePref({ week: e.target.value }) }
   $("#g-trips").onchange = (e) => savePref({ trips: e.target.checked })
   $("#g-localtime").onchange = (e) => savePref({ localTime: e.target.checked })
   // The map listens for this and reloads its style.
-  const basemap = (patch) => { document.dispatchEvent(new CustomEvent("map:basemap", { detail: patch })); toast("Saved", "success") }
+  const basemap = (patch) => { document.dispatchEvent(new CustomEvent("map:basemap", { detail: patch })) }
   $("#g-tiles").onchange = (e) => basemap({ tiles: e.target.value.trim() })
   $("#g-fallback").onchange = (e) => basemap({ tilesFallback: e.target.checked })
   $$("[name=g-unit]").forEach((r) => (r.onchange = (e) => {
     S.unit = e.target.value === "auto" ? null : e.target.value
-    store.set("unit", S.unit)
+    const saved = store.set("unit", S.unit)
     document.dispatchEvent(new CustomEvent("unit:changed"))
-    toast("Saved", "success")
+    if (saved) toast("Saved", "success")
+    else storageError()
     renderSettingsPage("general")
   }))
   if (admin) $("#g-tz-save").onclick = async () => {
@@ -250,14 +267,18 @@ async function processing(body) {
     const sm = Math.min(1440, Math.max(5, Number($("[data-k=splitMin]").value) || 60))
     const mid = $("[data-k=splitMidnight]").checked
     if (sm !== S.settings.splitMin || mid !== !!S.settings.splitMidnight) {
-      S.settings = { ...S.settings, splitMin: sm, splitMidnight: mid }
-      store.set("settings", S.settings)
+      const patch = {}
+      if (sm !== S.settings.splitMin) patch.splitMin = sm
+      if (mid !== !!S.settings.splitMidnight) patch.splitMidnight = mid
+      if (!store.patch("settings", patch)) return null
+      Object.assign(S.settings, patch)
       return true
     }
     return false
   }
   $("#p-save").onclick = async () => {
     const localChanged = savedLocal()
+    if (localChanged === null) return storageError()
     if (!admin) return toast(localChanged ? "Saved for this browser" : "Only administrators can change the rest", localChanged ? "success" : "error")
     try {
       await api("api/settings/processing", { method: "PUT", body: read() })

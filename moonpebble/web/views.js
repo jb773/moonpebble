@@ -2,10 +2,11 @@
 // insights. Charts are plain SVG/HTML, colors come from the validated mode
 // palette and the theme, and every chart has hover detail and a text twin.
 import { $, $$, esc, api, toast, icon, S, store, groupTrips, currentUser, fmt, dist, durShort, mode, modeVar, MODES, haversine, hm, ymdOf, loader, num, attempt, dayBounds } from "./util.js"
-import { makeMap, showPeriod } from "./app.js"
+import { tripVehicle } from "./corrections.js"
+import { makeMap, showPeriod, clearHistoryDays } from "./app.js"
 import { tripPicture, releaseThumbs } from "./tripthumbs.js"
 import { openPlaceEditor } from "./placeedit.js"
-import { mileageUrl } from "./vehicles.js"
+import { mileageUrl, showVehicleStats } from "./vehicles.js"
 
 let tripMap = null
 // Every render of these pages takes a token; leaving them, or a newer render, makes the older one stale, so an
@@ -31,7 +32,7 @@ const dshort = (ts) => fmt.short.format(new Date(ts * 1000))
 // "Dec 1 – Dec 4", or just "Dec 1" for a trip within one day.
 const tripSpan = (start, end) => {
   const day = (ts) => ymdOf(new Date(ts * 1000))
-  return day(start) === day(Math.max(start, end - 1)) ? dshort(start) : `${dshort(start)} – ${dshort(end)}`
+  return day(start) === day(Math.max(start, end - 1)) ? dshort(start) : `${dshort(start)} – ${dshort(end - 1)}`
 }
 const dayCount = (t) => Math.max(1, Math.round((t.end - t.start) / 86400))
 function decodePolyline(str) {
@@ -70,9 +71,9 @@ function vehiclesCard(vehicles, u, year) {
   }
   const anyUnknown = vehicles.some((v) => v.seats?.unknown?.journeys)
   const range = year ? `&from=${year}-01-01&to=${year}-12-31` : ""
-  return `<div class="card"><div class="card-head"><h2>Vehicles</h2><span class="muted text-sm">Journeys in each, by seat. A journey counts once for a vehicle.</span></div>
+  return `<div class="card"><div class="card-head"><h2>Vehicles</h2><span class="muted text-sm">Select a vehicle for monthly mileage and journey details.</span></div>
     <div class="table-wrap"><table class="table table-compact veh-table"><thead><tr><th>Vehicle</th><th class="n">Distance</th><th class="n">Time</th><th class="n">Journeys</th><th class="n">Driver</th><th class="n">Passenger</th>${anyUnknown ? `<th class="n" title="Journeys where nothing says who was driving">Seat not known</th>` : ""}<th>Mileage log</th></tr></thead><tbody>
-    ${vehicles.map((v) => `<tr><td>${icon(({ cycling: "bike", motorcycle: "bike", boat: "ship", bus: "bus" })[v.mode] || "car", "w-4 muted")} ${esc(v.display || v.name)}${v.archived ? ` <small class="muted">archived</small>` : ""}</td>
+    ${vehicles.map((v) => `<tr><td>${icon(({ cycling: "bike", motorcycle: "bike", boat: "ship", bus: "bus" })[v.mode] || "car", "w-4 muted")} <button class="link" data-vehicle-stats="${v.other ? "other" : v.id}">${esc(v.display || v.name)}</button>${v.archived ? ` <small class="muted">archived</small>` : ""}</td>
       <td class="n">${dist(v.distance_m)}</td><td class="n">${durShort(v.duration_s)}</td><td class="n">${num(v.journeys)}</td>
       <td class="n">${seat(v, "driver")}</td><td class="n">${seat(v, "passenger")}</td>${anyUnknown ? `<td class="n">${seat(v, "unknown")}</td>` : ""}
       <td class="whitespace-nowrap"><a class="link" href="${esc(mileageUrl(v.other ? "other" : v.id, range, u.id))}" download="moonpebble-mileage-${esc(v.other ? "other" : v.name.toLowerCase().replace(/[^a-z0-9]+/g, "-"))}.csv">CSV</a>
@@ -334,7 +335,7 @@ export async function renderTrips(id) {
     const made = []
     try {
       for (const t of list) {
-        try { made.push({ t, saved: await api("api/trips", { method: "POST", body: { user_id: u.id, name: (t.name || t.names?.[0] || "Trip").trim(), start: t.start, end: t.end } }) }) } catch (err) { toast(`Couldn't add “${t.name}”: ${err.message}`, "error") }
+        try { made.push({ t, saved: await api("api/trips", { method: "POST", body: { user_id: u.id, name: (t.name || t.names?.[0] || "Trip").trim(), start: t.selected_start || t.start, end: t.selected_end || t.end } }) }) } catch (err) { toast(`Couldn't add “${t.name}”: ${err.message}`, "error") }
       }
       if (!made.length) return
       const gone = new Set(made.map((m) => m.t.start))
@@ -419,6 +420,8 @@ function tripDialog(t) {
     if (a > b) [a, b] = [b, a]
     // From midnight at the start of the first day to the last second of the last one, in the display time zone.
     const body = { user_id: t.user_id, name: f.get("name"), notes: f.get("notes"), start: Math.floor(dayBounds(a)[0].getTime() / 1000), end: Math.floor(dayBounds(b)[1].getTime() / 1000) }
+    if (a === day(t.start)) body.start = t.start
+    if (b === lastDay(t)) body.end = t.end
     hold(true)
     try {
       const saved = await api(t.id ? `api/trips/${t.id}` : "api/trips", { method: t.id ? "PUT" : "POST", body })
@@ -450,7 +453,7 @@ async function renderTrip(id) {
       <a class="link text-sm" href="#trips">${icon("arrow-left", "w-4")} All trips</a>
       <div class="trip-head"><h1>${esc(t.name)}</h1><button class="btn btn-ghost btn-sm btn-square" id="trip-edit" title="Edit trip">${icon("pencil", "w-4")}</button></div>
       <button type="button" class="btn btn-primary btn-sm trip-open-map" id="trip-open-map">${icon("map", "w-4")} Timeline &amp; map</button>
-      <p class="muted">${tripSpan(t.start, t.end)}</p>
+      <p class="muted">${tripSpan(t.start, t.end)} · ${hm(t.start)} – ${hm(t.end)}</p>
       <div class="stat-tiles stat-tiles--4">
         <div class="stat-tile"><span class="stat-tile__label">Distance</span><b>${dist(t.distance_m)}</b></div>
         <div class="stat-tile"><span class="stat-tile__label">Days</span><b>${num(t.days)}</b></div>
@@ -460,6 +463,7 @@ async function renderTrip(id) {
       ${t.countries.length || t.cities.length ? `<div class="chip-list">${t.countries.map((c) => `<span class="chip">${icon("earth", "w-3")}${esc(c)}</span>`).join("")}${t.cities.slice(0, 12).map((c) => `<span class="chip">${icon("building", "w-3")}${esc(c)}</span>`).join("")}</div>` : ""}
       ${t.notes ? `<p class="trip-notes">${esc(t.notes)}</p>` : ""}
       <h3 class="section-title">How you moved</h3>${modeBars(t.modes, total)}
+      <button type="button" class="btn btn-sm" id="trip-vehicle">Set vehicle for drives</button>
       <h3 class="section-title">Day by day</h3>
       <ol class="trip-days">${d.days.map((day) => `<li><a href="#map/day/${day.date}" title="Open on the timeline">
         <span class="trip-days__date">${fmt.dayLong.format(new Date(day.date + "T12:00:00Z"))}</span>
@@ -470,7 +474,11 @@ async function renderTrip(id) {
     </div>
     <div class="trip-map" id="trip-map"></div>
   </div>`
-  $("#trip-edit").onclick = () => tripDialog(t)
+  $("#trip-edit").onclick = () => tripDialog(d.selected || t)
+  $("#trip-vehicle").onclick = () => tripVehicle(t, () => {
+    clearHistoryDays()
+    if (live()) renderTrip(id)
+  })
   $("#trip-open-map").onclick = () => showPeriod(t.start, Math.max(t.start, t.end - 1), t.user_id, { timeline: true })
   const host = $("#trip-map")
   const { map, maplibregl } = await makeMap(host)
@@ -534,6 +542,7 @@ export async function renderStats(arg) {
   const draw = (st, haveDetails) => {
   hideTip()
   const T = st.totals
+  const placeRows = [...(st.places || []), ...(st.other_places || [])]
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
   const maxM = Math.max(1, ...st.months.map((m) => m.distance_m))
   const maxY = Math.max(1, ...st.by_year.map((y) => y.distance_m))
@@ -592,13 +601,16 @@ export async function renderStats(arg) {
     ${haveDetails ? `<div class="grid-2">
       <div class="card"><div class="card-head"><h2>Top places</h2></div>
         <table class="table"><thead><tr><th>Place</th><th class="n">Visits</th><th class="n">Time</th><th></th></tr></thead><tbody>
-        ${st.places.map((p, i) => `<tr><td>${icon(p.kind === "address" ? "map-pin" : "map-pin-check", "w-4 muted")} <a class="link" href="${placeHref("p", p.name, statsRange)}">${esc(p.name)}</a>${p.group ? ` <a class="group-chip" href="${placeHref("g", p.group, statsRange)}">${esc(p.group)}</a>` : ""}</td><td class="n">${num(p.visits)}</td><td class="n">${durShort(p.duration_s)}</td><td class="n"><button class="btn btn-ghost btn-xs" data-editplace="${i}" title="${p.kind === "address" ? "Name this place, or say it is the same as another" : "Edit this place"}" aria-label="Edit ${esc(p.name)}">${icon("pencil", "w-3")}</button></td></tr>`).join("") || `<tr><td colspan="4" class="empty-row">No places yet.</td></tr>`}</tbody></table></div>
+        ${placeRows.map((p, i) => `${i === st.places.length ? '<tr><th colspan="4">Other saved and manually named places</th></tr>' : ""}<tr><td>${icon(p.kind === "address" ? "map-pin" : "map-pin-check", "w-4 muted")} <a class="link" href="${placeHref("p", p.name, statsRange)}">${esc(p.name)}</a>${p.group ? ` <a class="group-chip" href="${placeHref("g", p.group, statsRange)}">${esc(p.group)}</a>` : ""}</td><td class="n">${num(p.visits)}</td><td class="n">${durShort(p.duration_s)}</td><td class="n"><button class="btn btn-ghost btn-xs" data-editplace="${i}" title="${p.kind === "address" ? "Name this place, or say it is the same as another" : "Edit this place"}" aria-label="Edit ${esc(p.name)}">${icon("pencil", "w-3")}</button></td></tr>`).join("") || `<tr><td colspan="4" class="empty-row">No places yet.</td></tr>`}</tbody></table></div>
       <div class="card"><div class="card-head"><h2>Countries & cities</h2></div>
         ${st.countries.length ? `<ul class="count-list">${st.countries.map((c) => `<li>${icon("earth", "w-4")}<a class="link" href="${placeHref("c", c.name, statsRange)}"><b>${esc(c.name)}</b></a><span class="muted">${num(c.days)} ${c.days === 1 ? "day" : "days"}</span></li>`).join("")}</ul>` : `<p class="muted text-sm">Countries appear once addresses are looked up.</p>`}
         ${st.cities.length ? `<div class="chip-list">${st.cities.slice(0, 40).map((c) => `<a class="chip" href="${placeHref("t", c.name, statsRange)}" title="${esc(c.country || "")}">${esc(c.name)} <small class="muted">${num(c.days)}d</small></a>`).join("")}</div>` : ""}
       </div>
     </div>` : `<div class="card">${waiting()}</div>`}
   </div>`
+  root.querySelectorAll("[data-vehicle-stats]").forEach((button) => {
+    button.onclick = () => showVehicleStats(button.dataset.vehicleStats, button.textContent, isAll ? null : statsRange)
+  })
   // Shared hover tooltip for chart marks.
   root.querySelectorAll("[data-tip]").forEach((el) => {
     el.onmouseenter = el.onfocus = () => showTip(el)
@@ -606,7 +618,7 @@ export async function renderStats(arg) {
   })
   }
   draw(st, false)
-  const full = (s, d) => ({ ...s, modes: d.modes, vehicles: d.vehicles, places: d.places, groups: d.groups, countries: d.countries, cities: d.cities, geocoding_pending: d.geocoding_pending })
+  const full = (s, d) => ({ ...s, modes: d.modes, vehicles: d.vehicles, places: d.places, other_places: d.other_places, groups: d.groups, countries: d.countries, cities: d.cities, geocoding_pending: d.geocoding_pending })
   const summary = st
   const loadDetails = async () => {
     try {
@@ -633,7 +645,7 @@ export async function renderStats(arg) {
     }
     const b = e.target.closest("[data-editplace]")
     if (!b || editing) return
-    const p = st.places?.[Number(b.dataset.editplace)]
+    const p = [...st.places, ...(st.other_places || [])][Number(b.dataset.editplace)]
     if (!p) return
     editing = true
     try {
@@ -647,7 +659,7 @@ export async function renderStats(arg) {
         zone = cands[0]?.id || null
       }
       const label = p.kind === "address" ? p.name : ""
-      if (await openPlaceEditor({ lat: p.lat, lon: p.lon, label, zone, name: p.kind === "zone" ? p.name : "" })) {
+      if (await openPlaceEditor({ lat: p.lat, lon: p.lon, label, zone, name: p.kind === "zone" || (p.kind === "place" && !zone) ? p.name : "" })) {
         document.dispatchEvent(new CustomEvent("zones:changed"))
         if (live()) renderStats(arg)
       }

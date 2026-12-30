@@ -86,6 +86,15 @@ CREATE TABLE IF NOT EXISTS geocache (
   data     TEXT    NOT NULL,
   fetched  INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS visit_places (
+ id INTEGER PRIMARY KEY,
+ user_id INTEGER NOT NULL,
+ start INTEGER NOT NULL,
+ end INTEGER NOT NULL,
+ target TEXT NOT NULL,
+ label TEXT NOT NULL,
+ UNIQUE(user_id,start)
+);
 CREATE TABLE IF NOT EXISTS visit_reviews (
   id       INTEGER PRIMARY KEY,
   user_id  INTEGER NOT NULL,
@@ -171,6 +180,9 @@ func OpenStore(dir string) (*Store, error) {
 	}
 	for _, m := range migrations {
 		db.Exec(m)
+	}
+	if _, err := db.Exec(pointPrivacySchema); err != nil {
+		return nil, err
 	}
 	if _, err := db.Exec(sensorSchema); err != nil {
 		return nil, err
@@ -569,6 +581,11 @@ func (s *Store) DeleteSource(source string) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
+	for _, query := range []string{"DELETE FROM original_points WHERE source=?", "DELETE FROM private_points WHERE source=?"} {
+		if _, err := tx.Exec(query, source); err != nil {
+			return 0, err
+		}
+	}
 	res, err := tx.Exec(`DELETE FROM points WHERE source = ?`, source)
 	if err != nil {
 		return 0, err
@@ -803,6 +820,9 @@ func (s *Store) DeletePlace(id int64) (found bool, err error) {
 		return false, nil
 	}
 	if _, err := tx.Exec(`DELETE FROM notes WHERE kind = 'place' AND ref = ?`, fmt.Sprintf("place:%d", id)); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`DELETE FROM visit_places WHERE target=?`, fmt.Sprintf("place:%d", id)); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()

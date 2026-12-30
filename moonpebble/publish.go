@@ -372,9 +372,9 @@ func personStates(u User, ps PersonStatus, unit string, div float64, appPath str
 		{k("place"), place, map[string]any{
 			"kind": ps.PlaceKind, "zone": nullIfEmpty(ps.PlaceZone), "group": nullIfEmpty(ps.PlaceGroup), "since": isoOrNil(ps.PlaceSince),
 			"latitude": nullIfZero(ps.PlaceLat), "longitude": nullIfZero(ps.PlaceLon), "person": u.Person,
-			"address": nullIfEmpty(ps.Address),
+			"address": nullIfEmpty(ps.Address), "moonpebble_user": u.ID,
 		}},
-		{k("address"), addressState(ps), map[string]any{"place": place, "latitude": nullIfZero(ps.PlaceLat), "longitude": nullIfZero(ps.PlaceLon), "person": u.Person}},
+		{k("address"), addressState(ps), map[string]any{"place": place, "latitude": nullIfZero(ps.PlaceLat), "longitude": nullIfZero(ps.PlaceLon), "person": u.Person, "moonpebble_user": u.ID}},
 		{k("place_since"), isoTS(ps.PlaceSince), common},
 		{k("moving"), map[bool]string{true: "on", false: "off"}[ps.Moving], map[string]any{"mode": ps.Mode, "person": u.Person, "vehicle": vehicle}},
 		{k("travel_mode"), ps.Mode, common},
@@ -385,7 +385,7 @@ func personStates(u User, ps PersonStatus, unit string, div float64, appPath str
 		// Everything the dashboard cards need, in one entity.
 		{k("timeline"), strconv.Itoa(ps.VisitsToday), map[string]any{
 			"person": u.Person, "name": u.Name, "color": u.Color, "moonpebble_user": u.ID, "date": ps.Date,
-			"place": place, "place_kind": ps.PlaceKind, "place_group": nullIfEmpty(ps.PlaceGroup), "place_since": isoOrNil(ps.PlaceSince),
+			"place": place, "place_kind": ps.PlaceKind, "zone": nullIfEmpty(ps.PlaceZone), "place_group": nullIfEmpty(ps.PlaceGroup), "place_since": isoOrNil(ps.PlaceSince),
 			"latitude": nullIfZero(ps.PlaceLat), "longitude": nullIfZero(ps.PlaceLon), "address": nullIfEmpty(ps.Address),
 			"moving": ps.Moving, "mode": ps.Mode, "last_seen": isoOrNil(ps.LastSeen),
 			"distance_m": int64(ps.DistanceToday), "month_m": int64(ps.DistanceMonth), "moving_s": ps.MovingTodayS,

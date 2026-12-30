@@ -2,11 +2,12 @@
 // No build step. Every URL is relative so it works under HA ingress.
 import * as maplibregl from "./vendor/maplibre-gl.mjs"
 import {
-  $, $$, esc, api, store, toast, icon, S, currentUser, userParam, fmt, setupFormatters,
+  $, $$, esc, api, store, storageError, toast, PREF_DEFAULTS, icon, S, currentUser, userParam, fmt, setupFormatters,
   hm, ymdOf, utcDate, addDays, durShort, dist, speed, unit, toLocalInput, dayBounds, zonedDate, hmInput, minutesOfDay, attempt, pointSpeed, loader, avatar, haversine,
   applyChrome, localChip, localNote, groupColor, MODES, mode, modeFor, modeVar, modeColor, isMi, speedUnit, kmhToUnit, len, altitude, lenFromM, lenToM,
 } from "./util.js"
 import { initHAStatus, paintHAIcon } from "./hastatus.js"
+import { changeVisit } from "./corrections.js"
 import { openPlaceEditor } from "./placeedit.js"
 import { renderData } from "./data.js"
 import { createReplay } from "./replay.js"
@@ -143,12 +144,14 @@ function unitChanged() {
 }
 document.addEventListener("unit:changed", unitChanged)
 // Settings → General holds the custom basemap source; the style reloads from it.
-document.addEventListener("map:basemap", (e) => { saveSettings(e.detail); reloadStyle() })
+document.addEventListener("map:basemap", (e) => { if (saveSettings(e.detail)) toast("Saved", "success"); reloadStyle() })
 const unitForScale = () => ((S.unit || S.cfg.distance_unit) === "mi" ? "imperial" : "metric")
 
-async function reloadStyle(name = S.style) {
-  S.style = name
-  store.set("style", name)
+async function reloadStyle(name) {
+  if (name !== undefined) {
+    S.style = name
+    if (!store.set("style", name)) storageError()
+  } else name = S.style
   map.setStyle(await buildStyle(name), { diff: false })
   $("#map").classList.toggle("map-dark", styleIsDark(name))
 }
@@ -349,16 +352,26 @@ function drawPeriod(fit) {
 let fitting = false, fitDone = 0
 // Where the last fit left the camera, and what it fitted: collapsing the phone's timeline refits to it, but only while the
 // map is still as the fit left it (not after a zoom to a stop, a pan, or the playhead).
-let lastFit = null
+let lastFit = null, activeFit = null
 function fitToPoints(pts, padding = 60, duration = 600) {
   if (!pts?.length || !map) return
   const b = new maplibregl.LngLatBounds()
   pts.forEach((p) => b.extend([p[2], p[1]]))
+  map.stop()
+  activeFit = pts
   fitting = true
   clearTimeout(fitDone)
-  const land = () => { clearTimeout(fitDone); if (!fitting) return; fitting = false; lastFit = { pts, z: map.getZoom(), c: map.getCenter() }; applyInset() }
+  const land = () => {
+    map.off("moveend", land)
+    clearTimeout(fitDone)
+    fitting = false
+    activeFit = null
+    lastFit = { pts, z: map.getZoom(), c: map.getCenter() }
+    applyInset()
+  }
   fitDone = setTimeout(land, duration + 200) // moveend may not come if the camera is already there
   map.fitBounds(b, { padding, maxZoom: 15, duration })
+  if (!map.isMoving()) return land()
   map.once("moveend", land) // after the call: starting the fit ends any move already running, and that must not count
 }
 
@@ -522,6 +535,23 @@ function shiftPeriod(dir) {
 // -- the calendar
 let picker = null, pickerPending = null, pickerShown = [], pickerSyncing = false
 const calDays = {}, calMonths = new Set()
+function refreshWeek() {
+  if (!picker) return
+  const locale = calLocale()
+  picker.update({ locale, firstDay: locale.firstDay })
+}
+document.addEventListener("week:changed", refreshWeek)
+window.addEventListener("storage", (event) => {
+  if (event.key !== "bc.prefs" || event.storageArea !== localStorage) return
+  const prefs = store.get("prefs", null)
+  if (!prefs) return
+  const previous = S.prefs
+  S.prefs = { ...PREF_DEFAULTS, ...prefs }
+  if (previous.week !== S.prefs.week) refreshWeek()
+  setupFormatters()
+  applyChrome()
+  $("#settings-body")?.dispatchEvent(new Event("prefs:refresh"))
+})
 function calLocale() {
   const names = (opts, n, at) => Array.from({ length: n }, (_, i) => new Intl.DateTimeFormat(undefined, opts).format(at(i)))
   const weekday = (i) => new Date(2023, 0, 1 + i)
@@ -643,7 +673,7 @@ async function refreshLive() {
   if (u?.last) {
     const pts = await api("api/points?" + new URLSearchParams({ from: u.last - 1, to: u.last + 1, max: 5, ...userParam() })).catch(() => null)
     const p = pts?.at(-1)
-    if (p) S.live = { ts: p[0], lat: p[1], lon: p[2] }
+    if (p && S.userId === u.id) S.live = { ts: p[0], lat: p[1], lon: p[2] }
   }
   drawLive()
 }
@@ -752,7 +782,7 @@ function openPanel(tab, toggle = true) {
   })
   resizeAfterSlide()
   if (tab === "timeline") {
-    if (periodIsDay()) selectDay(S.day || periodFirstDay(), true)
+    if (periodIsDay()) selectDay(periodFirstDay(), true)
     else { const fit = fitRange; fitRange = false; showRange(fit) }
   }
   if (tab === "layers") renderLayers()
@@ -776,7 +806,7 @@ function applyUiMode() {
 const halfFrac = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--half")) || 0.46
 // On a phone, "closed" is the strip alone; the side card on a desktop has no half height.
 const tlLevels = () => (phoneQuery.matches ? ["half", "full"] : ["full"])
-// Search, tags and the day's tools sit behind a button on a computer (a phone has none of them).
+// Desktop can reveal timeline filters and summaries with the search button.
 const toolsOn = () => store.get("tltools", "off") === "on"
 function toggleTools() { store.set("tltools", toolsOn() ? "off" : "on"); applyTlLayout() }
 function tlLevel() {
@@ -845,7 +875,7 @@ function applyTlLayout() {
       btn.title = btn.ariaLabel = more ? "Expand to full height" : "Back to half height"
     } else {
       btn.innerHTML = icon("search", "w-4 h-4")
-      btn.title = btn.ariaLabel = toolsOn() ? "Hide search and day tools" : "Search, tags and day tools"
+      btn.title = btn.ariaLabel = toolsOn() ? "Hide timeline tools" : "Show timeline tools"
       btn.setAttribute("aria-pressed", toolsOn())
     }
   }
@@ -865,6 +895,13 @@ function applyTlLayout() {
 // The timeline went back down to the seekbar: if the map was showing the whole day (or period), it grows to fill the
 // room the sheet gave back, the inverse of what opening the sheet does.
 function refitAfterCollapse() {
+  // A closing sheet can interrupt its own overview animation. Finish
+  // changing the inset before measuring bounds for the larger viewport.
+  if (activeFit) {
+    const pts = activeFit
+    map.stop()
+    return scheduleFit(pts)
+  }
   const f = lastFit
   if (!f || !map) return
   const a = map.project(f.c), b = map.project(map.getCenter())
@@ -977,11 +1014,11 @@ function setMapInset(bottom, left = 0) {
   wantInset = { bottom, left }
   if (!fitting) applyInset()
 }
-function applyInset() {
+function applyInset(duration = 300) {
   if (!map || !wantInset) return
   const { bottom, left } = wantInset
   const pad = map.getPadding()
-  if (Math.abs(pad.bottom - bottom) > 1 || Math.abs(pad.left - left) > 1) map.easeTo({ padding: { top: 0, left, right: 0, bottom }, duration: 300 })
+  if (Math.abs(pad.bottom - bottom) > 1 || Math.abs(pad.left - left) > 1) map.easeTo({ padding: { top: 0, left, right: 0, bottom }, duration })
 }
 function cycleTl() {
   const levels = tlLevels()
@@ -1157,7 +1194,7 @@ async function selectDay(day, fit) {
   const cached = dayCacheC.get(dayKey(day))
   if (cached) showDay(cached, fit)
   const [, data] = await Promise.all([loadPeriod(false), fetchDay(day, true)])
-  if (S.day !== day || S.userId !== who) return // another day or person was picked while this one loaded
+  if (S.panel !== "timeline" || S.day !== day || S.userId !== who) return // another day or person was picked while this one loaded
   frame().removeAttribute("busy")
   if (!cached || JSON.stringify(cached) !== JSON.stringify(data)) showDay(data, fit && !cached)
   setTimeout(() => { fetchDay(addDays(day, -1)); fetchDay(addDays(day, 1)) }, 300)
@@ -1188,7 +1225,7 @@ function showDay(data, fit) {
       if (S.day !== day || S.userId !== who || S.panel !== "timeline") return
       geocodeRetry++
       const again = await fetchDay(day)
-      if (S.day === day && S.userId === who && !again.error && !$$("#timeline-feed-frame .visit-row__editor:not(.hidden), #timeline-feed-frame .track-info-panel:not(.hidden)").length) showDay(again, false)
+      if (S.day === day && S.userId === who && !again.error && !$("dialog[open]") && !$("#timeline-feed-frame .track-info-panel:not(.hidden)")) showDay(again, false)
     }, slow ? 20000 : Math.min(2500 + geocodeRetry * 1500, 15000))
   }
 }
@@ -1242,11 +1279,11 @@ function dayNav(day) {
   </div>`
 }
 function dayActions(selectable) {
-  return `<div class="timeline-day-header__actions">
-    ${selectable ? `<button type="button" class="timeline-day-action day-select-toggle tooltip tooltip-left" data-tip="Select" aria-label="Select" data-select-toggle>${icon("circle-check", "w-4 h-4")}</button>` : ""}
-    <button type="button" class="timeline-day-action tooltip tooltip-left" data-tip="Note for this day" aria-label="Note for this day" data-day-note>${icon("sticky-note", "w-4 h-4")}</button>
-    <button type="button" class="timeline-day-action tooltip tooltip-left" data-tip="Add a place here" aria-label="Add a place" data-add-place>${icon("map-pin-plus", "w-4 h-4")}</button>
-  </div>`
+  return `<button type="button" class="btn btn-ghost btn-sm btn-square day-menu" aria-label="Day actions" aria-haspopup="dialog" title="Day actions" data-day-menu="${selectable}">${icon("ellipsis-vertical", "w-4 h-4")}</button>`
+}
+
+function placeStatsLink(name, className) {
+  return `<a class="${className}" href="#place/p/${encodeURIComponent(name)}/all" title="Place stats for ${esc(name)}" aria-label="Place stats for ${esc(name)}">${icon("chart-column")}</a>`
 }
 
 function visitRow(e, i) {
@@ -1265,7 +1302,7 @@ function visitRow(e, i) {
     <div class="visit-row__time">${hm(e.start)}</div>
     <div class="visit-row__rail"><span class="visit-status-dot"></span></div>
     <div class="visit-row__content">
-      <div class="visit-row__title"><span>${esc(name)}</span>${kind !== "unknown" && !geocoding ? `<a class="visit-row__stats" href="#place/p/${encodeURIComponent(visitName(e))}/all" title="Visit history, trends and times for ${esc(visitName(e))}" aria-label="Place stats for ${esc(visitName(e))}">${icon("chart-column", "w-3 h-3")}<span>Place stats</span></a>` : ""}</div>
+      <div class="visit-row__title"><span>${esc(name)}</span>${kind !== "unknown" && !geocoding ? placeStatsLink(visitName(e), "visit-row__stats") : ""}</div>
       <div class="visit-row__meta">
         ${localChip(e.start, e.tz)}
         ${e.group && e.group.toLowerCase() !== (e.place || "").toLowerCase() ? `<a class="group-chip" href="#place/g/${encodeURIComponent(e.group)}/all" title="Counts as ${esc(e.group)} · see everything about it">${esc(e.group)}</a>` : ""}
@@ -1276,7 +1313,7 @@ function visitRow(e, i) {
       ${noteLine}
     </div>
     <div class="visit-row__actions">
-      <button type="button" class="visit-edit-btn" data-edit="${i}" aria-expanded="false" title="Edit">${icon("square-pen", "w-3 h-3")}<span class="sr-only">Edit</span></button>
+      <button type="button" class="visit-edit-btn" data-edit="${i}" aria-haspopup="dialog" aria-expanded="false" aria-label="Edit ${esc(name)} at ${hm(e.start)}" title="Edit visit">${icon("pencil", "w-3 h-3")}</button>
       <span class="visit-row__duration">${durShort(e.end - e.start)}</span>
     </div>
   </li>`
@@ -1286,16 +1323,17 @@ function journeyRow(e, i) {
   const moving = movingSeconds(e)
   const span = e.end - e.start
   const duration = moving > 0 && moving < span * 0.8 ? `${durShort(moving)} moving` : durShort(span)
+  const timing = e.time_uncertain ? "Time uncertain" : e.estimated ? `Est. ${duration}` : duration
   return `<div class="timeline-entry timeline-entry--journey" style="--tl-leg-extra: ${legExtra(span)}px" data-idx="${i}"
       data-entry-type="journey" data-started-at="${e.start}" data-ended-at="${e.end}">
-    <div class="journey-leg cursor-pointer" data-leg="${i}" tabindex="0" role="button" aria-expanded="false" aria-label="${esc(m.verb[0].toUpperCase() + m.verb.slice(1))}${e.distance_m > 0 ? `, ${dist(e.distance_m)}` : ""}, ${hm(e.start)}: show the track">
-      <div class="journey-leg__time">${hm(e.start)}</div>
+    <div class="journey-leg cursor-pointer" data-leg="${i}" tabindex="0" role="button" aria-expanded="false" aria-label="${esc(m.verb[0].toUpperCase() + m.verb.slice(1))}${e.distance_m > 0 ? `, ${dist(e.distance_m)}` : ""}, ${e.time_uncertain ? "time uncertain" : (e.estimated ? "estimated departure " : "") + hm(e.start)}: show the track">
+      <div class="journey-leg__time">${e.estimated ? "≈" : ""}${hm(e.start)}</div>
       <div class="journey-leg__rail-col" aria-hidden="true"></div>
       <div class="journey-leg__summary">
         <span class="journey-leg__verb">${esc(m.verb)}</span>
         ${e.vehicle ? `<span class="journey-leg__sep">·</span><span class="journey-leg__vehicle" title="${esc(e.vehicle.display)}${e.vehicle.role ? ` (${esc(e.vehicle.role)})` : ""}">${icon(vehicleIcon(e.vehicle), "w-3 h-3 journey-leg__vehicle-icon")} ${esc(e.vehicle.name)}</span>` : ""}
         ${e.distance_m > 0 ? `<span class="journey-leg__sep">·</span><span>${dist(e.distance_m)}</span>` : ""}
-        <span class="journey-leg__sep">·</span><span>${duration}</span>
+        <span class="journey-leg__sep">·</span><span>${timing}</span>
         ${localChip(e.start, e.tz, "left ") + (e.tz_end ? localChip(e.end, e.tz_end, "arrived ") : "")}
       </div>
       ${icon("chevron-down", "journey-leg__chevron track-info-chevron")}
@@ -1310,7 +1348,13 @@ function gapRow(from, to) {
 }
 function entryRows(d) {
   let rows = ""
-  let prevEnd = null
+  let prevEnd = d.flight_until || null
+  if (d.flight_until) {
+    const midnight = dayBounds(ymdOf(new Date(d.flight_until * 1000)))[0].getTime() / 1000
+    rows += `<div class="timeline-entry timeline-entry--gap" data-entry-type="gap">
+      <div class="gap-leg"><div class="gap-leg__time">${hm(midnight)}</div><div class="gap-leg__rail-col" aria-hidden="true"></div>
+      <div class="gap-leg__summary">Flight continued from yesterday · Est. arrival ${hm(d.flight_until)}</div></div></div>`
+  }
   d.entries.forEach((e, i) => {
     // An interior stretch with no record at all reads as a dotted rail.
     if (prevEnd !== null && e.start - prevEnd >= 3600) rows += gapRow(prevEnd, e.start)
@@ -1345,7 +1389,7 @@ function dayNoteBlock(d) {
   return d.day_note ? `<div class="day-note">${icon("sticky-note", "w-4")}<span>${esc(d.day_note)}</span><button type="button" class="link-btn" data-day-note>Edit</button></div>` : ""
 }
 function dayBody(d, { range = false } = {}) {
-  if (d.error || !d.entries?.length) {
+  if (d.error || (!d.entries?.length && !d.flight_until)) {
     const who = currentUser()
     return `${dayNoteBlock(d)}<div class="text-center muted py-8"><p class="text-sm">${d.error ? esc(d.error) : "No visits tracked this day."}</p>
       <p class="text-xs mt-1">Visits are auto-detected from ${who ? esc(who.name) + "'s" : "your"} location data.</p></div>${reviewFooter(d)}`
@@ -1368,7 +1412,9 @@ function renderDay(data) {
   renderedDay = S.day
   const d = data || { entries: [] }
   const n = visitStays(d).length
-  const facts = d.error ? "" : factsLine(d)
+  const stops = visitStays(d)
+  const first = visitName(stops[0] || {}), last = visitName(stops.at(-1) || {})
+  const facts = d.error || n < 2 ? "" : first === last && first !== "Unknown place" ? `Round trip from ${first}` : `${first} → ${last}`
   const summary = carried(d) ? `<span>${esc(carriedText(d))}</span>` : `<span>${visitLabel(n)}</span>${facts ? ` · <span class="timeline-day-facts">${esc(facts)}</span>` : ""}`
   frame().innerHTML = `<div class="timeline-day" data-day="${S.day}" data-selection-mode="${S.selecting}">
     <div class="timeline-day-header">
@@ -1400,6 +1446,14 @@ function paintTags(stays) {
 // -- a period of several days, read like a diary from its latest day back
 let rangeReq = 0
 const rangeDays = new Map() // the days the diary on screen was built from, by date
+// Keep the cached full day intact when a trip occupies only part of it.
+function diarySlice(d) {
+  if (!d.entries || d.error) return d
+  const from = Math.floor(S.start / 1000), to = Math.floor(S.end / 1000) + 1
+  const entries = d.entries.filter(e => e.end > from && e.start < to)
+  const track = (d.track || []).filter(p => p[0] >= from && p[0] <= to)
+  return { ...d, entries, track, points: track.length, distance_m: entries.reduce((n, e) => n + (e.distance_m || 0), 0) }
+}
 async function showRange(fit) {
   const req = ++rangeReq
   renderedDay = null
@@ -1418,7 +1472,10 @@ async function showRange(fit) {
   if (counting) $("#progress").classList.remove("visible")
   frame().removeAttribute("busy")
   rangeDays.clear()
-  all.forEach((d) => rangeDays.set(d.date, d))
+  all.forEach((d, i) => {
+    all[i] = diarySlice(d)
+    rangeDays.set(d.date, all[i])
+  })
   updateRangeStats()
   const withData = all.filter((d) => !d.error && d.entries?.length && !carried(d))
   const visits = withData.reduce((t, d) => t + visitStays(d).length, 0)
@@ -1473,36 +1530,38 @@ function emptyDay(d) {
     </div></section>`
 }
 // Opening a day of the period selects it on the map; closing it goes back.
-async function rangeDayToggled(det) {
+async function rangeDayToggled(det, { resume = false } = {}) {
   const day = det.dataset.day
+  const body = det.querySelector(".timeline-diary-body")
   if (det.open) {
+    if (body.hasChildNodes()) return
     // Days that are today's, or still waiting for their addresses, are not kept in the cache, so the day the
     // heading was drawn from is used; and a day still waiting for addresses is fetched again to pick them up.
-    let d = dayCacheC.get(dayKey(day)) ?? rangeDays.get(day)
-    if (!d || d.geocoding_pending > 0) {
-      d = await fetchDay(day, true)
+    let d = rangeDays.get(day)
+    if (!d || (!resume && d.geocoding_pending > 0)) {
+      d = diarySlice(await fetchDay(day, true))
       rangeDays.set(day, d)
       if (!det.open) return
     }
     S.day = day
     S.dayData = d && !d.error ? d : null
     clearSelection()
-    det.querySelector(".timeline-diary-body").innerHTML = `${n2(d) >= 2 ? `<div class="flex justify-end px-2">${dayActions(true)}</div>` : ""}${dayBody(d || { entries: [] }, { range: true })}`
+    body.innerHTML = `<div class="flex justify-end px-2">${dayActions(visitStays(d).length >= 2)}</div>${dayBody(d || { entries: [] }, { range: true })}`
     $("#all-days").hidden = false
     if (!keepCamera) replay.showDay(day) // the seekbar goes to the day opened (the replay opening it is already there)
-    drawDayOnMap(!keepCamera)
+    drawDayOnMap(!keepCamera && !resume)
     keepCamera = false
     applyVisitFilters()
-    setTimeout(() => det.scrollIntoView({ block: "start", behavior: "smooth" }), 50)
+    if (!resume) setTimeout(() => det.scrollIntoView({ block: "start", behavior: "smooth" }), 50)
   } else if (!$("details.timeline-day[open]")) {
-    det.querySelector(".timeline-diary-body").innerHTML = ""
+    body.innerHTML = ""
     S.day = null
     S.dayData = null
     clearSelection()
     $("#all-days").hidden = true
     drawDayOnMap(false)
     fitToPoints(S.points)
-  } else det.querySelector(".timeline-diary-body").innerHTML = ""
+  } else body.innerHTML = ""
 }
 // Replay crossing into another day of the period opens that day, leaving
 // the camera with the replay (timeline_feed_controller.js selectInRange).
@@ -1525,7 +1584,6 @@ document.addEventListener("replay:day-picked", (e) => {
     if (pts.length) fitToPoints(pts)
   }
 })
-const n2 = (d) => visitStays(d).length
 function stepRangeDay(dir) {
   const days = $$("details.timeline-day[name]").sort((a, b) => (a.dataset.day < b.dataset.day ? -1 : 1))
   const next = days[days.findIndex((x) => x.open) + dir]
@@ -1556,7 +1614,7 @@ function applyVisitFilters() {
 }
 
 // ---- visit review --------------------------------------------------------
-async function review(status, entries, { silent } = {}) {
+async function review(status, entries, { silent, sheet } = {}) {
   if (!entries.length) return
   const items = status === "merged"
     ? [{ start: entries[0].start, end: entries.at(-1).end }]
@@ -1566,6 +1624,7 @@ async function review(status, entries, { silent } = {}) {
     dayCacheC.clear()
     S.selecting = false
     await refreshTimeline()
+    if (sheet) sheet.close()
     if (!silent) {
       const what = { confirmed: "Confirmed", declined: "Deleted", merged: "Merged" }[status]
       toast(`${what} ${status === "merged" ? entries.length + " visits" : entries.length === 1 ? "1 visit" : entries.length + " visits"}`, "success", {
@@ -1583,7 +1642,11 @@ async function refreshTimeline() {
   const open = S.day
   await showRange(false)
   const det = open && $(`details.timeline-day[data-day="${open}"]`)
-  if (det) det.open = true
+  if (det) {
+    det.open = true
+    await rangeDayToggled(det, { resume: true })
+    if (!$(".action-sheet[open]")) det.scrollIntoView({ block: "start" })
+  }
 }
 function selectedEntries() {
   return $$("#timeline-feed-frame [data-check]:checked").map((c) => S.dayData.entries[Number(c.dataset.check)]).sort((a, b) => a.start - b.start)
@@ -1657,7 +1720,7 @@ function drawVisits() {
 let fitTimer
 function scheduleFit(track) {
   clearTimeout(fitTimer)
-  fitTimer = setTimeout(() => { if (!map) return; map.resize(); fitToPoints(track, 60, 800) }, Math.max(0, slideUntil - performance.now()) + 30)
+  fitTimer = setTimeout(() => { if (!map) return; map.resize(); applyInset(0); fitToPoints(track, 60, 800) }, Math.max(0, slideUntil - performance.now()) + 30)
 }
 // A journey that starts after the last fix at its place (the stay was extended through a silence) also takes
 // that fix, so the line leaves from where the person was and not from the first fix out on the road.
@@ -1859,6 +1922,7 @@ function seatSelect(seg, cls = "segment-leg__select") {
 function seatWhy(seg) {
   const w = seg.vehicle_seat_why || ""
   const driver = seg.vehicle_role === "driver"
+  if (w === "ride_along") return "the matching drive already has a driver"
   if (w === "signal") return "the seat comes from the signal"
   if (w.startsWith("rule:")) return `the seat comes from your rule ${w.slice(5)}`
   if (w === "strong") return driver ? "theirs was the strong connection" : "someone else had the strong connection"
@@ -1873,6 +1937,7 @@ function vehicleWhy(seg) {
   const sw = seatWhy(seg)
   const seatNote = sw && seg.vehicle_from !== "corrected" ? `<br>Seat: ${esc(sw)}` : ""
   if (seg.vehicle_from === "corrected") return seg.vehicle ? `${esc(vehName(seg.vehicle))}${seat} · you set this` : "Not in a vehicle · you set this"
+  if (seg.vehicle_from === "ride_along") return `${esc(vehName(seg.vehicle))}${seat} · likely shared ride based on matching GPS tracks${seatNote}`
   if (seg.vehicle && seg.vehicle_from === "fill") return `${esc(vehName(seg.vehicle))}${seat} · filled in: same trip as the next leg${seatNote}`
   if (seg.vehicle) {
     const [entity, value] = (seg.vehicle_signal || "").split(" = ")
@@ -1945,9 +2010,10 @@ function trackCard(e, idx) {
   const avg = e.avg_kmh || (e.end > e.start ? (e.distance_m / (e.end - e.start)) * 3.6 : 0)
   return `<div class="track-info-card">
     <div class="track-info-card__id">Track #${n}</div>
+    ${e.time_uncertain ? '<p class="text-xs muted">These GPS fixes are too far apart for the recorded time. Speed is unavailable.</p>' : e.estimated ? '<p class="text-xs muted">Journey times are estimated from available GPS fixes.</p>' : ""}
     <div class="track-info-stats">
       <span><span class="track-info-stats__label">Dist</span> <strong>${dist(e.distance_m)}</strong></span>
-      <span><span class="track-info-stats__label">Avg</span> <strong>${speed(avg)}</strong></span>
+      ${e.time_uncertain ? "" : `<span><span class="track-info-stats__label">Avg</span> <strong>${speed(avg)}</strong></span>`}
       ${e.max_kmh ? `<span><span class="track-info-stats__label">Max</span> <strong>${speed(e.max_kmh)}</strong></span>` : ""}
       <span class="track-info-mode capitalize">${esc(modeName(e.mode))}</span>
     </div>
@@ -2067,76 +2133,126 @@ async function deleteRange(from, to, label) {
   } catch (err) { toast(err.message, "error") }
 }
 
-// The visit editor: rename (saves a place), nearby suggestions, review.
-async function openEditor(btn) {
+// Keep a visit correction separate from shared place management.
+function actionSheet(title, body, subtitle = "", headerAction = "") {
+  const dlg = document.createElement("dialog")
+  dlg.className = "modal action-sheet"
+  dlg.setAttribute("aria-label", title)
+  dlg.innerHTML = `<div class="modal-box">
+    <header>
+      <span class="sheet-symbol">${icon(subtitle ? "map-pin" : "calendar-clock")}</span>
+      <div><div class="sheet-title"><h3>${esc(title)}</h3>${headerAction}</div>${subtitle ? `<p>${esc(subtitle)}</p>` : ""}</div>
+      <button type="button" data-close aria-label="Close">${icon("x")}</button>
+    </header>
+    ${body}
+  </div>`
+  dlg.addEventListener("click", ev => { if (ev.target === dlg) dlg.close() })
+  document.body.append(dlg)
+  dlg.onclose = () => dlg.remove()
+  $("[data-close]", dlg).onclick = () => dlg.close()
+  dlg.showModal()
+  return dlg
+}
+
+function openEditor(btn) {
   const li = btn.closest(".visit-row")
-  const existing = li.querySelector(".visit-row__editor")
-  if (existing) { existing.remove(); btn.setAttribute("aria-expanded", "false"); return }
-  $$("#timeline-feed-frame .visit-row__editor").forEach((x) => { x.closest(".visit-row")?.querySelector(".visit-edit-btn")?.setAttribute("aria-expanded", "false"); x.remove() })
-  btn.setAttribute("aria-expanded", "true")
   const idx = Number(btn.dataset.edit)
-  const e = S.dayData.entries[idx]
+  const e = S.dayData?.entries[idx]
+  if (!e) return
+  const day = S.day, user = S.userId
   const isPlace = e.zone?.startsWith("place:")
-  const isZone = e.zone && !isPlace
+  // A saved place can win a tie with an identically named HA zone.
+  // Keep deletion out of the visit sheet when the two are indistinguishable.
+  const saved = isPlace && S.zones.find(z => z.id === e.zone)
+  const canDeletePlace = saved && !S.zones.some(z => z.id.startsWith("zone.") &&
+    z.name.trim().toLowerCase() === saved.name.trim().toLowerCase() &&
+    haversine([0, saved.lat, saved.lon], [0, z.lat, z.lon]) <= z.radius)
   const status = visitStatus(e)
   const nextStay = S.dayData.entries.slice(idx + 1).find((x) => x.kind === "stay")
-  li.insertAdjacentHTML("beforeend", `<div class="visit-row__editor">
-    <label class="visit-editor__label" for="visit-editor-name-${idx}">Name</label>
-    <form class="visit-editor__name-form">
-      <input class="input input-xs input-bordered flex-1 min-w-0" id="visit-editor-name-${idx}" name="name" value="${esc(e.place || "")}" placeholder="${esc(visitName(e))}" required>
-      <button class="btn btn-xs btn-primary">Save</button>
-    </form>
-    ${S.cfg.geocoder === "none" ? "" : `<label class="visit-editor__label">Nearby places</label><div class="visit-editor__suggestions" id="suggestions"><span class="muted text-xs">Looking for nearby places…</span></div>`}
-    <p class="visit-editor__hint">${isZone ? "Named by the Home Assistant zone. Saving adds your own name on top." : isPlace ? "A saved place: renaming it renames every visit there." : "Saving names this spot; every visit within 75 m gets the name."}</p>
-    <div class="visit-editor__foot">
-      ${status === "suggested" ? `<button type="button" class="btn btn-xs btn-ghost" data-rev="confirmed">${icon("check", "w-3")} Confirm</button>` : ""}
-      ${nextStay ? `<button type="button" class="btn btn-xs btn-ghost" data-rev="merge-next">${icon("merge", "w-3")} Merge with next</button>` : ""}
-      ${e.review_id ? `<button type="button" class="btn btn-xs btn-ghost" data-rev="undo">${icon("undo-2", "w-3")} Undo review</button>` : ""}
-      <button type="button" class="btn btn-xs btn-ghost" data-note="visit">${icon("sticky-note", "w-3")} ${e.note ? "Edit note" : "Add note"}</button>
-      ${e.zone ? `<button type="button" class="btn btn-xs btn-ghost" data-note="place" title="A note that shows on every visit to this place">${icon("info", "w-3")} ${e.place_note ? "Edit place note" : "Place note"}</button>` : ""}
-      <button type="button" class="btn btn-xs btn-ghost" data-joinplace title="Name this spot, or say it is the same place as another one">${icon("map-pin-plus", "w-3")} ${isPlace ? "Edit place" : "Same as another place…"}</button>
-      ${isPlace ? `<button type="button" class="btn btn-xs btn-ghost text-error" data-delplace="${esc(e.zone)}">Delete place</button>` : ""}
-      <button type="button" class="btn btn-xs btn-ghost text-error" data-rev="declined" title="Remove the visit grouping; your location points stay">Delete</button>
-    </div></div>`)
-  const ed = li.querySelector(".visit-row__editor")
-  ed.addEventListener("click", (ev) => ev.stopPropagation())
-  ed.addEventListener("keydown", (ev) => ev.stopPropagation())
-  const input = ed.querySelector("input")
-  input.focus()
-  ed.querySelector("form").onsubmit = async (ev) => {
-    ev.preventDefault()
-    const name = ev.target.name.value.trim()
-    try {
-      if (isPlace) await api(`api/places/${encodeURIComponent(e.zone)}`, { method: "PATCH", body: { name } })
-      else await api("api/places", { method: "POST", body: { name, lat: e.lat, lon: e.lon, radius: 75 } })
-      await refreshZones()
-      dayCacheC.clear()
-      await refreshTimeline()
-      toast(`Saved “${name}”`, "success")
-      $(`#timeline-feed-frame .visit-row[data-started-at="${e.start}"]`)?.focus({ preventScroll: true })
-    } catch (err) { toast("Failed: " + err.message, "error") }
+  const stats = li.querySelector(".visit-row__stats") ? placeStatsLink(visitName(e), "sheet-place-stats") : ""
+  btn.setAttribute("aria-expanded", "true")
+  function restoreRow() {
+    btn.setAttribute("aria-expanded", "false")
+    if (S.day !== day || S.userId !== user || $("dialog[open]")) return
+    const rows = $$("#timeline-feed-frame .visit-row:not(.visit-row--hidden)")
+    const row = rows.find(r => +r.dataset.startedAt === e.start) || rows.find(r => +r.dataset.idx >= idx) || rows.at(-1)
+    const target = row?.querySelector("[data-edit]") || $("#timeline-feed-frame [data-day-menu]")
+    target?.focus({ preventScroll: true })
+    row?.scrollIntoView({ block: "nearest" })
   }
+  async function finish() {
+    await refreshTimeline()
+    sheet.close()
+  }
+  const action = (attrs, glyph, label, detail = "", variant = "") => {
+    return `<button type="button" class="sheet-action${variant ? " " + variant : ""}" ${attrs}>
+      ${icon(glyph)}<span>${esc(label)}${detail ? `<small>${esc(detail)}</small>` : ""}</span></button>`
+  }
+  const impact = "Editing or deleting this saved place affects everyone."
+  const sheet = actionSheet(visitName(e), `
+    <div class="sheet-actions">
+      ${action('data-change autofocus', "map-pinned", "Change place", "", "sheet-action--primary")}
+      ${status === "suggested" ? action('data-rev="confirmed"', "check", "Confirm visit") : ""}
+      ${nextStay ? action('data-rev="merge-next"', "merge", "Merge with next", `${visitName(nextStay)} at ${hm(nextStay.start)}`) : ""}
+      ${e.review_id ? action('data-rev="undo"', "undo-2", "Undo review") : ""}
+      ${action("data-note", "sticky-note", "Notes")}
+      ${action('data-joinplace title="Name this spot, or say it is the same place as another one"', "map-pin-plus", isPlace ? "Edit saved place" : "Save or join place", isPlace ? impact : "")}
+      ${canDeletePlace ? action(`data-delplace="${esc(e.zone)}"`, "trash-2", "Delete place", "", "text-error") : ""}
+      ${action('data-rev="declined" title="Remove the visit grouping; your location points stay"', "trash-2", "Delete visit", "", "text-error")}
+    </div>`, `${hm(e.start)} – ${hm(e.end)} · ${durShort(e.end - e.start)}`, stats)
+  sheet.addEventListener("close", restoreRow)
+  const ed = $(".sheet-actions", sheet)
+  const statsLink = $(".sheet-place-stats", sheet)
+  if (statsLink) statsLink.onclick = () => sheet.close()
+  ed.querySelector("[data-change]").onclick = () => changeVisit(e, visitName(e), () => {
+    clearHistoryDays()
+    finish()
+  })
   ed.querySelectorAll("[data-rev]").forEach((b) => (b.onclick = async () => {
     const what = b.dataset.rev
-    if (what === "merge-next") return review("merged", [e, nextStay])
-    if (what === "undo") return attempt(async () => { await api(`api/visits/review/${e.review_id}`, { method: "DELETE" }); dayCacheC.clear(); await refreshTimeline() }, "Couldn't undo the review")
-    review(what, [e])
+    if (what === "merge-next") return review("merged", [e, nextStay], { sheet })
+    if (what === "undo") return attempt(async () => { await api(`api/visits/review/${e.review_id}`, { method: "DELETE" }); dayCacheC.clear(); await finish() }, "Couldn't undo the review")
+    review(what, [e], { sheet })
   }))
-  ed.querySelectorAll("[data-note]").forEach((b) => (b.onclick = async () => {
-    const place = b.dataset.note === "place"
-    const text = await noteDialog(place
-      ? { title: `Note about ${visitName(e)}`, sub: "Shows on every visit to this place, whoever it is.", body: e.place_note || "", placeholder: "Gate code, opening hours, what it is…" }
-      : { title: "Note for this visit", sub: `${visitName(e)} · ${hm(e.start)}`, body: e.note || "", placeholder: "Who you met, why you went, how it was…" })
-    if (text === null) return
-    await writeNote(place
-      ? { kind: "place", ref: e.zone, label: visitName(e) }
-      : { kind: "visit", user: S.userId, start: e.start, end: e.end, label: visitName(e) }, text)
-  }))
+  ed.querySelector("[data-note]").onclick = () => {
+    const label = visitName(e)
+    const fields = [{ title: "This visit", value: e.note || "", payload: { kind: "visit", user: S.userId, start: e.start, end: e.end, label } }]
+    if (e.zone) fields.push({ title: "Every visit to this place · all people", value: e.place_note || "", payload: { kind: "place", ref: e.zone, label } })
+    const dlg = actionSheet("Notes", `
+      ${fields.map(f => `<label>${f.title}<textarea class="textarea note-dialog__text" rows="3" maxlength="5000"></textarea></label>`).join("")}
+      <p class="hint">Clear a note and save to remove it.</p>
+      <p role="alert"></p>
+      <div class="modal-action"><button class="btn btn-sm" data-cancel>Cancel</button>
+        <button class="btn btn-primary btn-sm" data-save>Save</button></div>`, `${label} · ${hm(e.start)}`)
+    const inputs = $$("textarea", dlg)
+    inputs.forEach((input, i) => { input.value = fields[i].value })
+    $("[data-cancel]", dlg).onclick = () => dlg.close()
+    const save = $("[data-save]", dlg)
+    save.onclick = async () => {
+      save.disabled = true
+      inputs.forEach(input => { input.readOnly = true })
+      try {
+        for (const [i, field] of fields.entries()) {
+          const body = inputs[i].value.trim()
+          if (body === field.value) continue
+          await api("api/notes", { method: "PUT", body: { ...field.payload, body } })
+          field.value = body
+          dayCacheC.clear()
+        }
+        dlg.close()
+        await finish()
+      } catch (err) {
+        $('[role="alert"]', dlg).textContent = err.message
+        save.disabled = false
+        inputs.forEach(input => { input.readOnly = false })
+      }
+    }
+  }
   ed.querySelector("[data-joinplace]").onclick = async () => {
     if (await openPlaceEditor({ lat: e.lat, lon: e.lon, label: e.place || visitName(e), zone: isPlace ? e.zone : null })) {
       await refreshZones()
       dayCacheC.clear()
-      refreshTimeline()
+      finish()
     }
   }
   const del = ed.querySelector("[data-delplace]")
@@ -2148,27 +2264,14 @@ async function openEditor(btn) {
     toast(`Deleted “${visitName(e)}”`, "success")
     await refreshZones()
     dayCacheC.clear()
-    refreshTimeline()
+    finish()
   }
-  if (S.cfg.geocoder === "none") return
-  try {
-    const near = await api("api/geocode/nearby?" + new URLSearchParams({ lat: e.lat, lon: e.lon }))
-    const box = ed.querySelector("#suggestions")
-    if (!box) return
-    box.innerHTML = near.length
-      ? near.slice(0, 8).map((n) => `<button type="button" class="suggestion" data-name="${esc(n.label)}" title="${esc(n.secondary || "")}"><span class="suggestion__radio"></span><span><b>${esc(n.label)}</b>${n.secondary ? `<small>${esc(n.secondary)}</small>` : ""}</span></button>`).join("")
-      : `<span class="muted text-xs">No suggestions nearby. Type a name above.</span>`
-    box.onclick = (ev) => {
-      const b = ev.target.closest(".suggestion")
-      if (!b) return
-      $$(".suggestion", box).forEach((x) => x.classList.toggle("on", x === b))
-      input.value = b.dataset.name
-      input.focus()
-    }
-  } catch {
-    const box = ed.querySelector("#suggestions")
-    if (box) box.innerHTML = `<span class="muted text-xs">The geocoder did not answer.</span>`
-  }
+}
+
+export function clearHistoryDays() {
+  dayCacheC.clear()
+  rangeDays.clear()
+  forgetCalendar()
 }
 
 // Notes (visit, day, place): save, then redraw the timeline so they show.
@@ -2178,6 +2281,7 @@ async function writeNote(payload, text) {
     dayCacheC.clear()
     await refreshTimeline()
     toast(text ? "Note saved" : "Note removed", "success")
+    return true
   } catch (err) { toast(err.message, "error") }
 }
 async function editDayNote() {
@@ -2191,14 +2295,20 @@ async function editDayNote() {
 // "Add a place" from the day header or Tools: click the map to drop one.
 let placing = false
 function startCreatePlace() {
+  if (S.editing) setEditing(false)
+  dismissPoint()
   placing = true
+  $("#place-bar").hidden = false
   map.getCanvas().style.cursor = "crosshair"
-  toast(matchMedia("(hover: none)").matches ? "Tap the map where the place is" : "Click the map where the place is (Esc to cancel)", "info")
+}
+function stopPlacing() {
+  placing = false
+  $("#place-bar").hidden = true
+  map.getCanvas().style.cursor = ""
 }
 // The same dialog as everywhere else a place is named: name, radius and group.
 async function createPlaceAt(lngLat) {
-  placing = false
-  map.getCanvas().style.cursor = ""
+  stopPlacing()
   if (!(await openPlaceEditor({ lat: lngLat.lat, lon: lngLat.lng }))) return
   await refreshZones()
   dayCacheC.clear()
@@ -2257,6 +2367,10 @@ class EditHistoryControl {
 let historyCtl = null
 
 function setEditing(on) {
+  if (placing) stopPlacing()
+  dismissPoint()
+  cancelGesture()
+  map.getCanvas().style.cursor = ""
   S.editing = on
   drawVisits()
   S.selectedPoints.clear()
@@ -2266,7 +2380,7 @@ function setEditing(on) {
     map.boxZoom.disable()
     historyCtl = new EditHistoryControl()
     map.addControl(historyCtl, "top-right")
-    toast(matchMedia("(hover: none)").matches ? "Editing points: drag one to move it, tap it to delete it" : "Editing points: drag to move, click to delete, Shift-drag to select", "info")
+    toast(matchMedia("(hover: none)").matches ? "Editing points: drag one to move it, tap to edit time or coordinates" : "Editing points: drag to move, click to edit, Shift-drag to select", "info")
   } else {
     map.boxZoom.enable()
     if (historyCtl) map.removeControl(historyCtl)
@@ -2294,21 +2408,111 @@ async function deletePoints(ids) {
   } catch (err) { toast(err.message, "error") }
 }
 
-async function pointPopup(f) {
+let currentPoint = null, pointRequest = 0
+function dismissPoint() {
+  pointRequest++
+  currentPoint?.remove()
+  currentPoint = null
+}
+
+function trackPointPopup(pop) {
+  currentPoint = pop
+  pop.on("close", () => { if (currentPoint === pop) currentPoint = null })
+}
+
+function previewMove(f, target) {
+  const { id, ts } = f.properties
+  const { lat, lng: lon } = target
+  const pop = new maplibregl.Popup({ offset: 8 }).setLngLat(target).setHTML(`
+    <div class="popup-header">Move this point?</div>
+    <div class="popup-sub">${fmt.full.format(new Date(ts * 1000))}</div>
+    <div>${lat.toFixed(6)}, ${lon.toFixed(6)}</div>
+    <div class="popup-actions">
+      <button type="button" class="btn btn-sm btn-ghost" data-cancel>Cancel</button>
+      <button type="button" class="btn btn-sm btn-primary" data-save>Save point</button>
+    </div>`).addTo(map)
+  trackPointPopup(pop)
+  const root = pop.getElement()
+  const save = root.querySelector("[data-save]")
+  const cancel = root.querySelector("[data-cancel]")
+  cancel.onclick = () => pop.remove()
+  save.onclick = async () => {
+    save.disabled = cancel.disabled = true
+    try {
+      const r = await api(`api/points/${id}`, { method: "PATCH", body: { lat, lon } })
+      pop.remove()
+      toast("Point moved", "success", { label: "Undo", fn: () => undoEdit(r.edit) })
+      afterEdit()
+    } catch (err) {
+      toast(err.message, "error")
+      save.disabled = cancel.disabled = false
+    }
+  }
+}
+
+function editPoint(id, p) {
+  const { lat, lon } = p
+  const sheet = actionSheet(`Edit GPS point #${id}`, `
+    <form data-point style="display:grid;gap:6px">
+      <label>Time on this device<input class="input input-sm" type="datetime-local" name="time" step="1" required></label>
+      <label>Latitude<input class="input input-sm" name="lat" type="number" step="any" min="-90" max="90" required value="${lat}"></label>
+      <label>Longitude<input class="input input-sm" name="lon" type="number" step="any" min="-180" max="180" required value="${lon}"></label>
+      <button class="btn btn-sm btn-primary">Save point</button><button type="button" class="btn btn-sm btn-ghost" data-cancel>Cancel</button>
+    </form>
+    <button type="button" class="btn btn-xs btn-ghost btn-error" data-delete>${icon("trash-2", "w-3")} Delete point</button>`,
+    [p.source, p.acc != null ? "Accuracy " + len(p.acc) : ""].filter(Boolean).join(" \u00b7 "))
+  sheet.classList.add("point-popup")
+  const form = $("[data-point]", sheet)
+  $("[data-cancel]", sheet).onclick = () => sheet.close()
+  $("[data-delete]", sheet).onclick = () => { sheet.close(); deletePoints([id]) }
+  const fields = form.elements
+  const date = new Date(p.ts * 1000)
+  fields.time.value = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19)
+  const initial = fields.time.value
+  form.onsubmit = async ev => {
+    ev.preventDefault()
+    const ts = fields.time.value === initial ? p.ts : new Date(fields.time.value).getTime() / 1000
+    const body = { ts, lat: fields.lat.valueAsNumber, lon: fields.lon.valueAsNumber }
+    const save = form.querySelector("button")
+    save.disabled = true
+    try {
+      const r = await api(`api/points/${id}`, { method: "PATCH", body })
+      sheet.close()
+      toast("Point saved", "success", { label: "Undo", fn: () => undoEdit(r.edit) })
+      afterEdit()
+    } catch (err) { toast(err.message, "error"); save.disabled = false }
+  }
+}
+
+async function pointPopup(f, editing = S.editing) {
+  dismissPoint()
+  const request = pointRequest
   const id = f.properties.id
   const p = id ? await api(`api/points/${id}`).catch(() => null) : null
+  if (request !== pointRequest) return
+  if (editing) return p ? editPoint(id, p) : toast("Could not load this point", "error")
+  const lat = p?.lat ?? f.geometry.coordinates[1]
+  const lon = p?.lon ?? f.geometry.coordinates[0]
   const row = (l, v) => (v === undefined || v === null || v === "" ? "" : `<div class="popup-row"><span class="label">${l}</span><span class="value">${esc(v)}</span></div>`)
-  const pop = new maplibregl.Popup({ offset: 8 }).setLngLat(f.geometry.coordinates).setHTML(`
+  const pop = new maplibregl.Popup({ offset: 8 }).setLngLat([lon, lat]).setHTML(`
     <div class="popup-header">${fmt.full.format(new Date(f.properties.ts * 1000))}</div>
-    ${row("Latitude", f.geometry.coordinates[1].toFixed(6))}${row("Longitude", f.geometry.coordinates[0].toFixed(6))}
+    ${row("Latitude", lat.toFixed(6))}${row("Longitude", lon.toFixed(6))}
     ${f.properties.held ? `<div class="popup-sub">Counted as at ${esc(f.properties.held)}: its accuracy reaches the place, so it isn't a departure.</div>` : ""}
     ${!p ? row("Accuracy", f.properties.acc != null ? len(f.properties.acc) : null) : ""}
     ${p ? row("Accuracy", p.acc != null ? len(p.acc) : null) + row("Altitude", p.alt != null ? altitude(p.alt) : null) + row("Speed", p.speed != null ? speed(p.speed * 3.6) : null) + row("Battery", p.batt != null ? Math.round(p.batt) + "%" : null) + row("Activity", p.activity) + row("Source", p.source) : ""}
-    ${S.editing && id ? `<div class="popup-actions"><button type="button" class="btn btn-xs btn-ghost btn-error" id="pop-del">${icon("trash-2", "w-3")} Delete point</button></div>` : ""}`).addTo(map)
-  pop.getElement().querySelector("#pop-del")?.addEventListener("click", () => { pop.remove(); deletePoints([id]) })
+    <div class="popup-actions"><button class="btn btn-xs" data-place>Add place here</button>
+    ${p ? '<button class="btn btn-xs" data-edit>Edit point</button>' : ""}</div>
+    `).addTo(map)
+  const root = pop.getElement()
+  trackPointPopup(pop)
+  root.classList.add("point-popup")
+  root.querySelector("[data-place]").onclick = () => {
+    pop.remove()
+    createPlaceAt({ lat, lng: lon })
+  }
+  root.querySelector("[data-edit]")?.addEventListener("click", () => { pop.remove(); pointPopup(f, true) })
   // What time it was there, when the point is in another time zone.
   if (S.prefs.localTime !== false) {
-    const [lon, lat] = f.geometry.coordinates
     api("api/tz?" + new URLSearchParams({ lat, lon })).then((z) => {
       const chip = localChip(f.properties.ts, z.tz)
       if (chip) pop.getElement()?.querySelector(".popup-header")?.insertAdjacentHTML("afterend", `<div class="popup-sub">${chip}</div>`)
@@ -2316,22 +2520,140 @@ async function pointPopup(f) {
   }
 }
 
+// A fix can occur in several rendered tiles. Keep distinct IDs even at identical coordinates.
+function pointHits(features) {
+  if (features.length === 1 && features[0].properties.id) return features
+  const hits = new Map()
+  for (const f of features) {
+    if (f.properties.id && !hits.has(f.properties.id)) hits.set(f.properties.id, f)
+  }
+  return [...hits.values()]
+}
+
+function choosePoint(hits, destination = null) {
+  const editing = S.editing
+  const pick = f => destination ? previewMove(f, destination) : pointPopup(f, editing)
+  if (!hits.length) return
+  if (hits.length === 1) return pick(hits[0])
+  dismissPoint()
+  const user = S.userId
+  hits.sort((a, b) => a.properties.ts - b.properties.ts || a.properties.id - b.properties.id)
+  const clock = new Intl.DateTimeFormat(undefined, { timeZone: S.tz, timeStyle: "medium", hour12: fmt.hm.resolvedOptions().hour12 })
+  const size = 20
+  const label = f => {
+    const date = new Date(f.properties.ts * 1000)
+    return fmt.short.format(date) + " \u00b7 " + clock.format(date)
+  }
+  const sheet = actionSheet(destination ? "Which point should move?" : "Choose a GPS point",
+    `<div class="flex items-center gap-2 mb-2" data-paging>
+       <button class="btn btn-sm" data-prev>Previous</button>
+       <select class="select select-sm flex-1 min-w-0" aria-label="Jump to points starting at"></select>
+       <button class="btn btn-sm" data-next>Next</button>
+     </div>
+     <div class="sheet-actions" data-hits></div>`, `${hits.length} points overlap. Times shown in ${S.tz}.`)
+  const list = $("[data-hits]", sheet)
+  const pages = $("select", sheet)
+  $("[data-paging]", sheet).hidden = hits.length <= size
+  for (let i = 0; i < hits.length; i += size) {
+    pages.add(new Option(label(hits[i]), i))
+  }
+  let start = 0
+  function render() {
+    list.innerHTML = hits.slice(start, start + size).map((f, i) => {
+      const [lon, lat] = f.geometry.coordinates
+      return `<button class="sheet-action" data-hit="${start + i}">
+        <span>${esc(label(f))}
+        <small>#${esc(f.properties.id)} &middot; ${lat.toFixed(6)}, ${lon.toFixed(6)}</small></span></button>`
+    }).join("")
+    pages.value = String(start)
+    $("[data-prev]", sheet).disabled = !start
+    $("[data-next]", sheet).disabled = start + size >= hits.length
+    $(".modal-box", sheet).scrollTop = 0
+  }
+  pages.onchange = () => { start = Number(pages.value); render() }
+  $("[data-prev]", sheet).onclick = () => { start -= size; render() }
+  $("[data-next]", sheet).onclick = () => { start += size; render() }
+  list.onclick = e => {
+    const item = e.target.closest("[data-hit]")
+    if (!item) return
+    sheet.close()
+    if (user === S.userId && editing === S.editing) pick(hits[Number(item.dataset.hit)])
+  }
+  render()
+}
+
+let cancelGesture = () => {}
 function bindEditing() {
   let drag = null, box = null
   const canvas = map.getCanvasContainer()
-  map.on("mousedown", "points", (e) => {
-    if (!S.editing || e.originalEvent.shiftKey) return
+  const surface = map.getCanvas()
+  const focus = document.createElement("div")
+  focus.className = "edit-point-focus"
+  focus.hidden = true
+  focus.setAttribute("aria-hidden", "true")
+  canvas.append(focus)
+  let hovered = null
+  function clearHover() {
+    if (hovered === null) return
+    hovered = null
+    focus.hidden = true
+    surface.style.cursor = ""
+  }
+  map.on("mousemove", "points", (e) => {
+    if (!S.editing || drag || box) return
+    const hits = pointHits(e.features)
+    if (!hits.length) return clearHover()
+    const f = hits[0]
+    const { id, ts } = f.properties
+    if (!id || e.originalEvent.shiftKey || e.originalEvent.buttons) return clearHover()
+    const key = id + "/" + hits.length
+    if (hovered === key) return
+    hovered = key
+    const { x, y } = map.project(f.geometry.coordinates)
+    focus.style.transform = `translate(${x}px, ${y}px)`
+    focus.dataset.hint = hits.length > 1 ? `${hits.length} points \u00b7 Click to choose` : fmt.hm.format(new Date(ts * 1000)) + "  \u00b7  Click to edit or drag to move"
+    focus.hidden = false
+    // Keep the hint inside the map without shifting the ring off the fix.
+    const margin = Math.min(125, surface.clientWidth / 2)
+    focus.style.setProperty("--hint-x", Math.max(margin - x, Math.min(0, surface.clientWidth - margin - x)) + "px")
+    focus.style.setProperty("--hint-bottom", y < 56 ? "-50px" : "20px")
+    surface.style.cursor = "move"
+  })
+  map.on("mouseleave", "points", clearHover)
+  map.on("mouseout", clearHover)
+  map.on("movestart", clearHover)
+  cancelGesture = () => {
+    clearHover()
+    if (!drag && !box) return
+    drag = box = null
+    $("#select-box").hidden = true
+    surface.style.cursor = ""
+    setData("drag-point", EMPTY)
+    map.dragPan.enable()
+  }
+  window.addEventListener("blur", cancelGesture)
+  function begin(e, threshold) {
+    if (!S.editing) return
+    const hits = pointHits(e.features)
+    if (!hits.length) return
+    dismissPoint()
     e.preventDefault()
-    const f = e.features[0]
-    drag = { id: f.properties.id, f, moved: false }
-    canvas.style.cursor = "grabbing"
+    drag = { hits, start: e.point, threshold }
+    clearHover()
+    surface.style.cursor = "grabbing"
     map.dragPan.disable()
+  }
+  function preview(e) {
+    // Ignore hand movement during a tap, including a drag back to the start.
+    drag.lngLat = e.point.dist(drag.start) >= drag.threshold ? e.lngLat.wrap() : null
+    setData("drag-point", drag.lngLat ? { type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: drag.lngLat.toArray() } }] } : EMPTY)
+  }
+  map.on("mousedown", "points", (e) => {
+    if (!e.originalEvent.shiftKey && e.originalEvent.button === 0) begin(e, 5)
   })
   map.on("mousemove", (e) => {
     if (drag) {
-      drag.moved = true
-      drag.lngLat = e.lngLat
-      setData("drag-point", { type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [e.lngLat.lng, e.lngLat.lat] } }] })
+      preview(e)
     } else if (box) {
       const r = canvas.getBoundingClientRect()
       const x = e.originalEvent.clientX - r.left, y = e.originalEvent.clientY - r.top
@@ -2343,30 +2665,22 @@ function bindEditing() {
     if (!S.editing || !e.originalEvent.shiftKey) return
     e.preventDefault()
     const r = canvas.getBoundingClientRect()
+    clearHover()
     box = { x: e.originalEvent.clientX - r.left, y: e.originalEvent.clientY - r.top }
     $("#select-box").hidden = false
     Object.assign($("#select-box").style, { left: box.x + "px", top: box.y + "px", width: 0, height: 0 })
     map.dragPan.disable()
   })
-  // A finger drags a point too (a tap opens it, with its Delete button); a box selection needs a keyboard's Shift.
-  map.on("touchstart", "points", (e) => {
-    if (!S.editing || e.points?.length > 1) return
-    e.preventDefault()
-    drag = { id: e.features[0].properties.id, f: e.features[0], moved: false }
-    map.dragPan.disable()
-  })
-  map.on("touchmove", (e) => {
-    if (!drag) return
-    drag.moved = true
-    drag.lngLat = e.lngLat
-    setData("drag-point", { type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [e.lngLat.lng, e.lngLat.lat] } }] })
-  })
-  map.on("touchend", () => finish())
-  map.on("touchcancel", () => { drag = null; setData("drag-point", EMPTY); map.dragPan.enable() })
-  map.on("mouseup", () => finish())
-  async function finish() {
+  map.on("touchstart", (e) => { if (e.points.length > 1) cancelGesture() })
+  map.on("touchstart", "points", (e) => { if (e.points.length === 1) begin(e, 10) })
+  map.on("touchmove", (e) => { if (drag) preview(e) })
+  map.on("touchend", finish)
+  map.on("touchcancel", cancelGesture)
+  map.on("mouseup", finish)
+  function finish() {
+    if (!drag && !box) return
     map.dragPan.enable()
-    canvas.style.cursor = ""
+    surface.style.cursor = ""
     if (box) {
       $("#select-box").hidden = true
       if (box.end) {
@@ -2381,14 +2695,8 @@ function bindEditing() {
     const d = drag
     drag = null
     setData("drag-point", EMPTY)
-    if (!d.moved) return pointPopup(d.f)
-    try {
-      const r = await api(`api/points/${d.id}`, { method: "PATCH", body: { lat: d.lngLat.lat, lon: d.lngLat.lng } })
-      toast("Point moved", "success", { label: "Undo", fn: () => undoEdit(r.edit) })
-      afterEdit()
-    } catch (err) { toast(err.message, "error") }
+    choosePoint(d.hits, d.lngLat)
   }
-  map.on("mouseenter", "points", () => { if (S.editing) canvas.style.cursor = "move" })
   $("#edit-delete").onclick = () => deletePoints([...S.selectedPoints])
   $("#edit-clear").onclick = () => { S.selectedPoints.clear(); updateSelection() }
 }
@@ -2528,7 +2836,9 @@ async function fillThemeSwatches() {
 
 function saveSettings(patch) {
   S.settings = { ...S.settings, ...patch }
-  store.set("settings", S.settings)
+  const saved = store.patch("settings", patch)
+  if (!saved) storageError()
+  return saved
 }
 
 // ---------------------------------------------------------------- search tab
@@ -2542,17 +2852,11 @@ async function runSearch(q) {
   const asked = q
   try {
     // Where you have been comes first, with what the place page knows about it; the rest of the world follows.
-    const [visited, found] = await Promise.all([
-      u ? api("api/places/search?" + new URLSearchParams({ user: u.id, q })).catch(() => []) : [],
-      api("api/geocode/search?" + new URLSearchParams({ q, lat: c.lat.toFixed(4), lon: c.lng.toFixed(4) })).then((r) => ({ list: r })).catch((e) => ({ error: e })),
-    ])
-    if ($("#place-search").value.trim() !== asked) return // typed on while this was out
-    if (found.error && !visited.length) throw found.error
-    const seen = new Set()
-    const visitedNames = new Set(visited.filter((v) => v.kind === "p").map((v) => v.name.toLowerCase()))
-    const others = (found.list || [])
-      .filter((r) => !((r.kind === "place" || r.kind === "zone") && visitedNames.has(r.label.toLowerCase())))
-      .filter((r) => { const k = r.label + "|" + (r.secondary || ""); return !seen.has(k) && seen.add(k) })
+    const online = api("api/geocode/search?" + new URLSearchParams({ q, lat: c.lat.toFixed(4), lon: c.lng.toFixed(4) })).then((r) => ({ list: r })).catch((e) => ({ error: e }))
+    const visited = u ? await api("api/places/search?" + new URLSearchParams({ user: u.id, q })).catch(() => []) : []
+    const stale = () => $("#place-search").value.trim() !== asked || currentUser()?.id !== u?.id
+    if (stale()) return
+    let others = []
     const ICON = { p: "map-pin-check", g: "tag", t: "building-2", c: "earth" }
     const NOUN = { g: "group", t: "city", c: "country" }
     const ZOOM = { p: 16, g: 13, t: 11, c: 5 }
@@ -2569,10 +2873,7 @@ async function runSearch(q) {
       ${icon(r.kind === "place" ? "map-pin-check" : r.kind === "zone" ? "house" : "map-pin", "w-4")}
       <span><b>${esc(r.label)}</b>${r.secondary ? `<small>${esc(r.secondary)}</small>` : ""}</span>
       <span class="badge">${esc(r.kind === "zone" ? "HA zone" : r.kind === "place" ? "your place" : kindLabel(r.kind))}</span></button></li>`
-    box.innerHTML = visited.length || others.length
-      ? (visited.length ? `<li class="search-section">Places you've been</li>${visited.map(visitedRow).join("")}` : "")
-        + (others.length ? `${visited.length ? `<li class="search-section">Elsewhere</li>` : ""}${others.map(otherRow).join("")}` : "")
-      : `<li class="muted text-sm">Nothing found.</li>`
+    if (visited.length) box.innerHTML = `<li class="search-section">Places you've been</li>${visited.map(visitedRow).join("")}`
     box.onclick = (e) => {
       if (e.target.closest(".search-hit__stats")) return // the link goes to the place page
       const b = e.target.closest(".search-result")
@@ -2586,6 +2887,17 @@ async function runSearch(q) {
       searchMarker = new maplibregl.Popup({ offset: 12 }).setLngLat([r.lon, r.lat]).setHTML(`<div class="popup-header">${esc(r.label)}</div>${sub ? `<div class="popup-sub">${esc(sub)}</div>` : ""}${link}`).addTo(map)
       map.flyTo({ center: [r.lon, r.lat], zoom: v ? ZOOM[v.kind] : 15, duration: 800 })
     }
+    const found = await online
+    if (stale()) return
+    if (found.error && !visited.length) throw found.error
+    const seen = new Set()
+    const visitedNames = new Set(visited.filter((v) => v.kind === "p").map((v) => v.name.toLowerCase()))
+    others = (found.list || [])
+      .filter((r) => !((r.kind === "place" || r.kind === "zone") && visitedNames.has(r.label.toLowerCase())))
+      .filter((r) => { const k = r.label + "|" + (r.secondary || ""); return !seen.has(k) && seen.add(k) })
+    if (!visited.length) box.innerHTML = others.length ? "" : `<li class="muted text-sm">Nothing found.</li>`
+    if (others.length) box.insertAdjacentHTML("beforeend",
+      (visited.length ? `<li class="search-section">Elsewhere</li>` : "") + others.map(otherRow).join(""))
   } catch (err) {
     box.innerHTML = `<li class="muted text-sm">Search failed: ${esc(err.message)}</li>`
   }
@@ -2650,24 +2962,40 @@ async function loadUsers() {
   if ($("#user-menu").open) menuStale = true
   else renderUserMenu()
 }
+async function toggleIncognito() {
+  const u = currentUser()
+  if (!u) return
+  const enabled = !u.incognito
+  if (enabled && !confirm(`Go incognito for ${u.name}? Moonpebble will keep storing GPS fixes locally. They will stay hidden from history and exports even after you resume. Home Assistant still records as usual.`)) return
+  try {
+    await api("api/incognito?user=" + u.id, { method: "PUT", body: { enabled } })
+    $("#user-menu").open = false
+    await loadUsers()
+    toast(enabled ? "Incognito on · GPS still stored" : "Showing new fixes again", "success")
+  } catch (err) { toast(err.message, "error") }
+}
 function renderUserMenu() {
   menuStale = false
   const u = currentUser()
-  $("#user-menu summary").innerHTML = `${avatar(u)}<span class="user-button__name">${esc(u?.name || "No people yet")}</span>${icon("chevron-down", "w-4")}`
+  $("#user-menu summary").innerHTML = `${avatar(u)}${u?.incognito ? "Incognito " : ""}<span class="user-button__name">${esc(u?.name || "No people yet")}</span>${icon("chevron-down", "w-4")}`
   $("#user-menu summary").setAttribute("aria-label", u ? `Whose history: ${u.name}` : "Whose history")
   $("#user-list").innerHTML = `<p class="menu-title">Whose history</p>` +
     S.users.map((x) => `<button type="button" class="user-item${x.id === S.userId ? " on" : ""}" data-user="${x.id}" aria-pressed="${x.id === S.userId}">
       ${avatar(x)}<span><b>${esc(x.name)}${x.id === S.me?.user_id ? ' <span class="badge badge-sm">you</span>' : ""}</b>
-      <small>${x.last ? `Last seen ${fmt.short.format(new Date(x.last * 1000))}` : "No data yet"}</small></span></button>`).join("") +
+      <small>${x.incognito ? "Incognito · " : ""}${x.last ? `Last seen ${fmt.short.format(new Date(x.last * 1000))}` : "No data yet"}</small></span></button>`).join("") +
+    (u && (S.me?.is_admin || S.me?.user_id === u.id) ? `<button type="button" class="user-item user-item--link" data-incognito><span>${u.incognito ? "Resume showing locations" : "Go incognito"} · ${esc(u.name)}<small>GPS recording continues</small></span></button>` : "") +
     `<a class="user-item user-item--link" href="#data/people">${icon("users", "w-4")}<span>${S.me?.is_admin ? "Manage people" : "People"}</span></a>` +
     // On a phone the top bar has no room for these, so they live here.
     `<div class="user-menu__extra"><button type="button" class="user-item user-item--link" data-theme-toggle title="Tap to switch to ${THEME_LABEL[NEXT_THEME[themeMode()]]}">${icon(THEME_ICON[themeMode()], "w-4")}<span>Theme: ${THEME_LABEL[themeMode()]}</span></button>
       <button type="button" class="user-item user-item--link" data-help-start>${icon("circle-help", "w-4")}<span>Getting started</span></button>
       <a class="user-item user-item--link" href="https://github.com/jb773/moonpebble" target="_blank" rel="noopener">${icon("info", "w-4")}<span>Moonpebble on GitHub</span></a></div>`
 }
-function switchUser(id) {
+function switchUser(id, { cardDay } = {}) {
+  if (S.editing) setEditing(false)
+  if (placing) stopPlacing()
+  dismissPoint()
   S.userId = id
-  store.set("user", id)
+  if (!cardDay) store.set("user", id)
   renderUserMenu()
   forgetCalendar()
   S.live = null
@@ -2682,6 +3010,11 @@ function switchUser(id) {
   if (S.panel === "timeline" && $("#page-map").hidden === false) frame().innerHTML = loader(currentUser() ? `Loading ${currentUser().name}'s timeline…` : "Loading…")
   refreshLive().catch(() => {})
   $("#user-menu").open = false
+  if (cardDay) {
+    S.day = null
+    route() // the card can change the person without changing the day
+    return
+  }
   if (!$("#page-data").hidden) return renderData()
   if (!$("#page-trips").hidden) return renderTrips()
   if (!$("#page-stats").hidden) return renderStats(location.hash.split("/")[1])
@@ -2704,7 +3037,12 @@ function route() {
   $$(".nav-link").forEach((a) => a.classList.toggle("active", a.dataset.nav === (current === "place" ? "stats" : current)))
   $("#data-menu").open = false
   if (current !== "trips") leaveViews()
-  if (current !== "map") { replay.stop(); hidePreview(); clearSearchHit() }
+  if (current !== "map") {
+    if (S.editing) setEditing(false)
+    if (placing) stopPlacing()
+    dismissPoint()
+    replay.stop(); hidePreview(); clearSearchHit()
+  }
   if (current === "data") renderData(arg || "imports")
   else if (current === "trips") renderTrips(arg)
   else if (current === "stats") renderStats(arg)
@@ -2768,6 +3106,7 @@ function bind() {
   // Only one menu open at a time, closed by clicking elsewhere.
   document.addEventListener("click", (e) => $$("details.dropdown[open]").forEach((d) => { if (!d.contains(e.target)) d.open = false }))
   $("#user-list").onclick = (e) => {
+    if (e.target.closest("[data-incognito]")) return toggleIncognito()
     const b = e.target.closest("[data-user]")
     if (e.target.closest("[data-theme-toggle]")) { $("#theme-toggle").click(); $("#user-menu").open = false; renderUserMenu() }
     else if (e.target.closest("[data-help-start]")) { $("#user-menu").open = false; $("#getting-started").showModal() }
@@ -2790,6 +3129,7 @@ function bind() {
   $("#btn-replay").onclick = () => toggleReplayDock()
   $("#tool-replay").onclick = () => toggleReplayDock(true)
   $("#tool-edit").onclick = () => { toolsMenu(false); setEditing(!S.editing) }
+  $("#place-cancel").onclick = stopPlacing
   $("#tool-place").onclick = () => { toolsMenu(false); startCreatePlace() }
   $("#btn-help").onclick = () => $("#keyboard-shortcuts").showModal()
   bindTools()
@@ -2802,9 +3142,28 @@ function bind() {
   // the timeline (timeline_feed_controller.js)
   const tl = $("#timeline-feed-frame")
   tl.addEventListener("click", (e) => {
-    if (e.target.closest("[data-select-toggle]")) return setSelecting(!S.selecting)
+    const menu = e.target.closest("[data-day-menu]")
+    if (menu) {
+      const dlg = actionSheet("Day actions", `
+        <div class="sheet-actions">
+          ${menu.dataset.dayMenu === "true" ? `<button type="button" class="sheet-action" data-select>${icon("circle-check")}${S.selecting ? "Stop selecting visits" : "Select visits"}</button>` : ""}
+          <button type="button" class="sheet-action" data-day>${icon("sticky-note")}Note for this day</button>
+          <button type="button" class="sheet-action" data-map>${icon("map-pin-plus")}Add a place on the map</button>
+        </div>`)
+      dlg.onclick = ev => {
+        const b = ev.target.closest(".sheet-action")
+        if (!b) return
+        dlg.close()
+        if (b.matches("[data-select]")) setSelecting(!S.selecting)
+        if (b.matches("[data-day]")) editDayNote()
+        if (b.matches("[data-map]")) {
+          if (sheetUi()) setTlLevel("half")
+          startCreatePlace()
+        }
+      }
+      return
+    }
     if (e.target.closest("#sel-cancel")) return setSelecting(false)
-    if (e.target.closest("[data-add-place]")) return startCreatePlace()
     if (e.target.closest("[data-day-note]")) return editDayNote()
     if (e.target.closest("[data-check]")) { e.stopPropagation(); return updateSelectionBar() }
     const selAct = e.target.closest("[data-selact]")
@@ -2824,10 +3183,12 @@ function bind() {
     const edit = e.target.closest("[data-edit]")
     if (edit) { e.stopPropagation(); return openEditor(edit) }
     const visit = e.target.closest(".visit-row")
-    if (visit && !e.target.closest(".visit-row__editor")) {
+    if (visit) {
+      if (e.target.closest("a")) return
       if (S.selecting) { const c = visit.querySelector("[data-check]"); c.checked = !c.checked; return updateSelectionBar() }
       replay.moveTo(Number(visit.dataset.startedAt))
-      return selectVisit(Number(visit.dataset.idx), true)
+      selectVisit(Number(visit.dataset.idx), true)
+      return
     }
     const leg = e.target.closest(".journey-leg[data-leg]")
     if (leg) toggleLeg(leg)
@@ -2862,7 +3223,7 @@ function bind() {
   tl.addEventListener("toggle", (e) => { if (e.target.matches?.("details.timeline-day[name]")) rangeDayToggled(e.target) }, true)
   tl.addEventListener("keydown", (e) => {
     const visit = e.target.closest?.(".visit-row")
-    if (visit && (e.key === "Enter" || e.key === " ") && e.target === visit) { e.preventDefault(); replay.moveTo(Number(visit.dataset.startedAt)); selectVisit(Number(visit.dataset.idx), true) }
+    if (visit && (e.key === "Enter" || e.key === " ") && e.target === visit) { e.preventDefault(); visit.click() }
     const leg = e.target.closest?.(".journey-leg[data-leg]")
     if (leg && (e.key === "Enter" || e.key === " ") && e.target === leg) { e.preventDefault(); toggleLeg(leg); replay.moveTo(Number(leg.closest(".timeline-entry--journey")?.dataset.startedAt)) }
   })
@@ -2891,7 +3252,13 @@ function bind() {
     applyVisitFilters()
   }
   // layers tab
-  $("#layer-tiles").onchange = (e) => { S.layers[e.target.dataset.layer] = e.target.checked; store.set("layers", S.layers); if (e.target.dataset.layer === "visits") drawVisits(); applyLayerVisibility() }
+  $("#layer-tiles").onchange = (e) => {
+    const layer = e.target.dataset.layer
+    S.layers[layer] = e.target.checked
+    if (!store.patch("layers", { [layer]: e.target.checked })) storageError()
+    if (layer === "visits") drawVisits()
+    applyLayerVisibility()
+  }
   $("#layer-tiles").addEventListener("mouseover", (e) => { const t = e.target.closest(".layer-tile"); if (t) showPreview(t) })
   $("#layer-tiles").addEventListener("mouseout", (e) => { if (!e.relatedTarget?.closest?.(".layer-tile")) hidePreview() })
   $("#layer-tiles").addEventListener("focusin", (e) => showPreview(e.target.closest(".layer-tile")))
@@ -2995,15 +3362,15 @@ function bindMap() {
   replay.bind()
   bindEditing()
   map.on("click", "visits", (e) => {
-    if (placing) return
+    if (placing || S.editing) return
     const idx = e.features[0].properties.idx
     selectVisit(idx, false)
     visitPopup(idx)
     $(`#timeline-feed-frame .visit-row[data-idx="${idx}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" })
   })
   map.on("click", "points", (e) => {
-    if (S.editing || map.queryRenderedFeatures(e.point, { layers: ["visits"] }).length) return
-    pointPopup(e.features[0])
+    if (placing || S.editing || map.queryRenderedFeatures(e.point, { layers: ["visits"] }).length) return
+    choosePoint(pointHits(e.features))
   })
   // Hovering a visit on the map lights up its row, as in Dawarich.
   map.on("mousemove", "visits", (e) => {
@@ -3026,10 +3393,12 @@ function bindMap() {
       <div class="popup-actions"><a class="btn btn-xs btn-outline" href="#place/p/${encodeURIComponent(p.name)}/all">${icon("chart-column", "w-3 h-3")} Place stats</a>
       ${p.group ? `<a class="btn btn-xs btn-ghost" href="#place/g/${encodeURIComponent(p.group)}/all">${esc(p.group)} stats</a>` : ""}</div>`).addTo(map)
   })
-  map.on("click", (e) => { if (placing) createPlaceAt(e.lngLat) })
+  map.on("click", (e) => {
+    if (placing) return createPlaceAt(e.lngLat.wrap())
+  })
   ;["visits", "points", "places-fill"].forEach((l) => {
-    map.on("mouseenter", l, () => (map.getCanvas().style.cursor = "pointer"))
-    map.on("mouseleave", l, () => (map.getCanvas().style.cursor = ""))
+    map.on("mouseenter", l, () => { if (!placing && !S.editing) map.getCanvas().style.cursor = "pointer" })
+    map.on("mouseleave", l, () => { if (!placing && !S.editing) map.getCanvas().style.cursor = "" })
   })
 }
 
@@ -3061,7 +3430,9 @@ function bindKeys() {
     else if (k === "Escape") {
       if (!$("#tools-pop").hidden) toolsMenu(false)
       else if ($("#period-picker").open) $("#period-picker").open = false
-      else if (placing) { placing = false; map.getCanvas().style.cursor = "" }
+      else if (placing) stopPlacing()
+      else if (currentPoint) dismissPoint()
+      else if (S.editing) setEditing(false)
       else if ($("#replay-dock").classList.contains("open") && !replay.resting) fullDay() // first Esc: the whole day; the next closes the panel
       else closePanel()
     }
@@ -3075,6 +3446,51 @@ function bindKeys() {
 }
 
 // ---------------------------------------------------------------- boot
+// HA navigates the outer panel. The app's own hash belongs to the ingress iframe.
+function bindCardTimeline() {
+  // The dashboard may be above an intermediate ingress frame. A retained frame
+  // also needs to see HA pushState navigation after its initial load.
+  let host = window
+  while (host.parent !== host) {
+    try {
+      void host.parent.location.hash
+      host = host.parent
+    } catch { break }
+  }
+  let last = ""
+  function follow() {
+    let hash = host.location.hash
+    if (host !== window) {
+      try {
+        const saved = sessionStorage.getItem("moonpebble:timeline")
+        if (saved) {
+          sessionStorage.removeItem("moonpebble:timeline")
+          const pending = JSON.parse(saved)
+          if (!hash.startsWith("#moonpebble/") && Date.now() - pending.at < 30000) hash = pending.hash
+        }
+      } catch { /* The URL still works when storage is disabled. */ }
+    }
+    if (hash === last) return
+    last = hash
+    const match = /^#moonpebble\/timeline\/(\d+)\/(\d{4}-\d{2}-\d{2})?$/.exec(hash)
+    if (!match) return
+    const user = S.users.find(u => u.id === Number(match[1]))
+    if (!user) return toast("This person is unavailable.", "error")
+    const day = match[2] || (user.last ? ymdOf(new Date(user.last * 1000)) : todayYmd())
+    history.replaceState(null, "", `#map/day/${day}`)
+    if (booted) return switchUser(user.id, { cardDay: day })
+    S.userId = user.id
+    renderUserMenu()
+  }
+  follow()
+  if (host === window) return
+  const events = ["location-changed", "hashchange", "popstate"]
+  for (const name of events) host.addEventListener(name, follow)
+  window.addEventListener("pagehide", e => {
+    if (!e.persisted) for (const name of events) host.removeEventListener(name, follow)
+  })
+}
+
 async function main() {
   ;[S.cfg, S.me] = await Promise.all([api("api/config"), api("api/me").catch(() => null)])
   if (S.cfg.tz && S.cfg.tz !== "Local" && S.cfg.tz !== "UTC") S.tz = S.cfg.tz
@@ -3087,10 +3503,15 @@ async function main() {
   initHAStatus()
   setHAStatus()
   document.addEventListener("zones:changed", () => afterDataChange())
+  document.addEventListener("vehicles:changed", () => {
+    clearHistoryDays()
+    refreshTimeline().catch((err) => toast(err.message, "error"))
+  })
   // Don't hold the page for the first map tiles: menus, My data and the
   // timeline work while the basemap is still loading.
   const mapReady = initMap()
   await Promise.all([refreshZones(), loadUsers()])
+  bindCardTimeline()
   // Open on the latest day with data, as a fresh Dawarich map does; the
   // period button names it before the basemap has loaded.
   const u = currentUser()
@@ -3132,7 +3553,7 @@ async function main() {
       const day = S.day, who = S.userId
       const data = await fetchDay(day)
       // The answer is for the day and person asked about: not painted under another one picked in the meantime.
-      if (S.day === day && S.userId === who && !data.error && periodIsDay() && !S.selecting && !$$("#timeline-feed-frame .visit-row__editor, #timeline-feed-frame .track-info-panel:not(.hidden)").length) { S.dayData = data; renderDay(data); drawDayOnMap(false) }
+      if (S.day === day && S.userId === who && !data.error && periodIsDay() && !S.selecting && !$("dialog[open]") && !$("#timeline-feed-frame .track-info-panel:not(.hidden)")) { S.dayData = data; renderDay(data); drawDayOnMap(false) }
     }
     if (!replay.playing && !replay.scrubbing) loadPeriod(false, { refresh: true })
   }, 60000)
@@ -3146,6 +3567,7 @@ function afterEdit() {
   forgetCalendar()
   dayCacheC.clear()
   historyCtl?.refresh()
+  if (S.panel === "timeline" && !periodIsDay()) loadPeriod(false)
   refreshTimeline()
 }
 
@@ -3176,7 +3598,7 @@ export function showPeriod(fromTs, toTs, userId, { timeline = false } = {}) {
     forgetCalendar()
   }
   location.hash = "#map"
-  const [a, b] = [dayBounds(ymdOf(new Date(fromTs * 1000)))[0], dayBounds(ymdOf(new Date(toTs * 1000)))[1]]
+  const [a, b] = timeline ? [new Date(fromTs * 1000), new Date(toTs * 1000)] : [dayBounds(ymdOf(new Date(fromTs * 1000)))[0], dayBounds(ymdOf(new Date(toTs * 1000)))[1]]
   setTimeout(() => {
     // From a trip: the days as a diary beside the map, the map framed on the whole route.
     if (timeline && S.panel !== "timeline") { S.day = null; fitRange = true; setPeriod(a, b); openPanel("timeline", false) }

@@ -78,7 +78,7 @@ export function openPlaceEditor(o) {
     dlg.addEventListener("cancel", (e) => { e.preventDefault(); done() })
     dlg.querySelector(".modal-backdrop").onclick = (e) => { e.preventDefault(); done() }
     const call = async (fn, msg) => {
-      try { await fn(); changed = true; toast(msg, "success"); done() } catch (err) { toast(err.message, "error") }
+      try { const result = await fn(); changed = true; if (result?.id) o.onCreated?.(result.id); toast(msg, "success"); done() } catch (err) { toast(err.message, "error") }
     }
     const nameVal = () => $("#pe-name", dlg).value.trim()
     const groupVal = () => $("#pe-group", dlg).value.trim()

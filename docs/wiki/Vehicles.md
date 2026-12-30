@@ -94,6 +94,38 @@ the driver / a passenger* per person is a softer hint that only the guess uses.
 On a journey, each leg's *why* line says which of these decided its seat (for example "the seat comes from your
 rule 2"), so a rule that does not do what you meant is easy to find.
 
+## Shared rides
+
+Go to **Settings → Vehicles → Edit → Detection → GPS passenger detection**. Set the
+default for this vehicle, then choose **Default**, **On** or **Off** for each person.
+Existing vehicles start with detection on. To use it only for selected passengers,
+turn the default off and choose **On** for those people. Select **Save** to apply
+the changes to past and future drives.
+
+**Off** prevents GPS matching from assigning that person to this vehicle. Their own
+phone connections and corrections still count and can help identify other riders.
+The *Drivers* tab controls how Moonpebble decides who drove once it knows who was
+in the vehicle.
+
+If one person's phone connects to a car and another phone doesn't, Moonpebble can still
+recognize a shared drive. It compares driving legs of at least 1 km with at least three minutes
+of overlap. The phones must stay close at the same times for most of the drive.
+If one phone reports only every few minutes, Moonpebble can still recognize a drive
+of at least 5 km with ten minutes of overlap. It checks recorded positions along
+the route, including near the start and end. A shared destination alone is insufficient.
+
+One person
+must already have a known vehicle from a signal or a correction. If two eligible vehicles match,
+Moonpebble leaves the vehicle unassigned.
+
+A matching driver is evidence that the other person rode as a passenger. Your seat rules,
+strong connections and usual drivers still matter. If the evidence is inconclusive the seat
+stays unknown. Turning off automatic seat guesses still allows a vehicle match.
+
+Look for **Likely shared ride** in the journey log. Closely following cars can sometimes
+look alike. Correct the vehicle or seat on the timeline if needed. The match only affects
+journey history and its reports. It doesn't turn on a live connection sensor.
+
 ## When it counts as in use
 
 A phone can join the car's Wi-Fi in the driveway, or someone can sit in the car with the engine off. Until the
@@ -109,6 +141,18 @@ The **mode** is the vehicle (*Car*, next to *Bus* and *Train*), whoever sits whe
 the seat: in a car the driver **drove** (*Driving* while it is under way) and a passenger **rode along**
 (*Riding*). When the seat is not known it reads as the driver, as it always has. In the CSV, `seat` is
 `driver`, `passenger` or empty, and `mode` stays `driving`.
+
+## Assign a vehicle to a trip
+
+Open a saved trip and choose **Set vehicle for drives**. Pick a vehicle and
+your seat. The count includes only segments marked as driving inside the
+trip, even when a journey includes several modes. For multi-day trips the
+same home departure and return times apply as on the trip map.
+
+Existing manual corrections are skipped unless you check **Replace existing
+manual corrections**. Apply once to the recorded drives. Changing the trip's
+dates or deleting it later leaves those corrections in place. You can still
+change any leg on the timeline or choose *Detected* to clear its correction.
 
 ## Correcting a journey
 
@@ -144,6 +188,18 @@ keeps one you set by hand.
 - A **mileage log**: a CSV with one row per journey in a vehicle, for a spreadsheet or a business mileage
   claim. See below.
 - *Settings → Sensors* logs every change of a signal and whether it matched.
+
+## Vehicle stats
+
+Open **My data → Vehicle stats** and choose a vehicle. You can also select **View stats** in
+*Settings → Vehicles* or a vehicle name in *Stats → Vehicles*.
+The report follows the person selected in Moonpebble. Choose a year, select a month or **Full year**,
+and filter by driver or passenger. All seats includes journeys where the seat is unknown.
+When opening from My data, All time or Settings, the report starts with the year of that person's latest point.
+
+The report shows distance, time, active days, and average and longest leg distances.
+A change of vehicle or seat splits a journey into legs, so the leg count can exceed the journey
+count on Stats. Select a leg to open that day on the timeline. **Download CSV** uses the same filters.
 
 ## Mileage log
 

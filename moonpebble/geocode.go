@@ -586,29 +586,43 @@ func (g *Geocoder) limitedGet(ctx context.Context, path string, q url.Values, ou
 
 // Nearby lists named things around a spot, for "which place is this?".
 func (g *Geocoder) Nearby(ctx context.Context, lat, lon float64) ([]GeoResult, error) {
+	return g.nearby(ctx, lat, lon, "")
+}
+
+func (g *Geocoder) nearby(ctx context.Context, lat, lon float64, tag string) ([]GeoResult, error) {
 	out := []GeoResult{}
-	seen := map[string]bool{}
+	seen := map[GeoResult]bool{}
 	add := func(a *Address, la, lo float64) {
-		if a == nil || seen[a.Label] {
+		if a == nil {
 			return
 		}
-		seen[a.Label] = true
-		out = append(out, GeoResult{Label: a.Label, Secondary: a.Secondary, Lat: la, Lon: lo, Kind: a.Kind})
+		item := GeoResult{Label: a.Label, Secondary: a.Secondary, Lat: la, Lon: lo, Kind: a.Kind}
+		if !seen[item] {
+			seen[item] = true
+			out = append(out, item)
+		}
 	}
 	if g.conf().provider == "nominatim" {
+		var failure error
 		for _, zoom := range []string{"18", "17", "16"} {
 			var r nominatimResult
 			q := url.Values{"lat": {ftoa(lat)}, "lon": {ftoa(lon)}, "format": {"jsonv2"}, "zoom": {zoom}, "addressdetails": {"1"}}
-			if g.limitedGet(ctx, "/reverse", q, &r) == nil {
-				la, _ := strconv.ParseFloat(r.Lat, 64)
-				lo, _ := strconv.ParseFloat(r.Lon, 64)
-				add(fromNominatim(r), la, lo)
+			if err := g.limitedGet(ctx, "/reverse", q, &r); err != nil {
+				failure = err
+				break
 			}
+			la, _ := strconv.ParseFloat(r.Lat, 64)
+			lo, _ := strconv.ParseFloat(r.Lon, 64)
+			add(fromNominatim(r), la, lo)
 		}
-		return out, nil
+		return out, failure
 	}
 	var fc photonFC
 	q := url.Values{"lat": {ftoa(lat)}, "lon": {ftoa(lon)}, "limit": {"12"}, "radius": {"0.15"}}
+	if tag != "" {
+		q.Set("osm_tag", tag)
+		q.Set("radius", "5")
+	}
 	if err := g.limitedGet(ctx, "/reverse", q, &fc); err != nil {
 		return out, err
 	}
@@ -627,6 +641,11 @@ func (g *Geocoder) Search(ctx context.Context, text string, nearLat, nearLon flo
 	if g.conf().provider == "nominatim" {
 		var rs []nominatimResult
 		q := url.Values{"q": {text}, "format": {"jsonv2"}, "limit": {"8"}, "addressdetails": {"1"}}
+		if nearLat != 0 || nearLon != 0 {
+			// Bias toward a roughly 10 km box around the requested point.
+			dx := .05 / max(.05, math.Cos(nearLat*math.Pi/180))
+			q.Set("viewbox", strings.Join([]string{ftoa(max(-180, nearLon-dx)), ftoa(min(90, nearLat+.05)), ftoa(min(180, nearLon+dx)), ftoa(max(-90, nearLat-.05))}, ","))
+		}
 		if err := g.limitedGet(ctx, "/search", q, &rs); err != nil {
 			return out, err
 		}
@@ -657,6 +676,15 @@ func (g *Geocoder) Search(ctx context.Context, text string, nearLat, nearLon flo
 	return out, nil
 }
 
+// Photon searches names in /api. Use its reverse tag filter for common
+// categories so a cafe need not have "cafe" in its name.
+var nearbyTags = map[string]string{
+	"cafe": "amenity:cafe", "café": "amenity:cafe", "coffee": "amenity:cafe", "coffee shop": "amenity:cafe",
+	"restaurant": "amenity:restaurant", "pharmacy": "amenity:pharmacy", "gas station": "amenity:fuel",
+	"bakery": "shop:bakery", "supermarket": "shop:supermarket", "grocery store": "shop:supermarket",
+	"hotel": "tourism:hotel", "museum": "tourism:museum", "park": "leisure:park",
+}
+
 // ---- HTTP ----
 
 func (s *Server) handleGeoNearby(w http.ResponseWriter, r *http.Request) {
@@ -666,7 +694,17 @@ func (s *Server) handleGeoNearby(w http.ResponseWriter, r *http.Request) {
 	}
 	lat, _ := strconv.ParseFloat(r.URL.Query().Get("lat"), 64)
 	lon, _ := strconv.ParseFloat(r.URL.Query().Get("lon"), 64)
-	res, err := s.geo.Nearby(r.Context(), lat, lon)
+	var res []GeoResult
+	var err error
+	if text := strings.TrimSpace(r.URL.Query().Get("q")); text != "" {
+		if tag := nearbyTags[strings.ToLower(text)]; tag != "" && s.geo.conf().provider == "photon" {
+			res, err = s.geo.nearby(r.Context(), lat, lon, tag)
+		} else {
+			res, err = s.geo.Search(r.Context(), text, lat, lon)
+		}
+	} else {
+		res, err = s.geo.Nearby(r.Context(), lat, lon)
+	}
 	if err != nil && len(res) == 0 {
 		httpErr(w, 502, err)
 		return

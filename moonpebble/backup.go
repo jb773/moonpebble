@@ -32,7 +32,7 @@ import (
 const backupMarker = "moonpebble-backup.json"
 
 // Tables carried in a backup, in restore order. Points travel as GeoJSON.
-var backupTables = []string{"users", "user_sources", "places", "imports", "visit_reviews", "mode_overrides", "trips", "zone_groups", "notes", "settings", "vehicles", "vehicle_rules", "vehicle_signals", "vehicle_overrides", "vehicle_people", "vehicle_seat_rules"}
+var backupTables = []string{"original_points", "users", "user_sources", "places", "imports", "visit_places", "visit_reviews", "mode_overrides", "trips", "zone_groups", "notes", "settings", "vehicles", "vehicle_rules", "vehicle_signals", "vehicle_overrides", "vehicle_people", "vehicle_seat_rules"}
 
 type backupFile struct {
 	Format  string                      `json:"format"` // "moonpebble-backup"
@@ -804,6 +804,11 @@ func restoreTables(tx *sql.Tx, tables map[string][]map[string]any) (int64, error
 		return out, true
 	}
 
+	for _, row := range tables["original_points"] {
+		if _, err := insert("original_points", row, false); err != nil {
+			return 0, err
+		}
+	}
 	// Places.
 	pmap := map[int64]int64{}
 	var placesAdded int64
@@ -839,6 +844,23 @@ func restoreTables(tx *sql.Tx, tables map[string][]map[string]any) (int64, error
 		}
 	}
 
+	for _, row := range tables["visit_places"] {
+		r, ok := mapUser(row)
+		if !ok || r["user_id"] == nil {
+			continue
+		}
+		if target := rowStr(r["target"]); strings.HasPrefix(target, "place:") {
+			old, err := strconv.ParseInt(strings.TrimPrefix(target, "place:"), 10, 64)
+			mapped, exists := pmap[old]
+			if err != nil || !exists {
+				continue
+			}
+			r["target"] = fmt.Sprintf("place:%d", mapped)
+		}
+		if _, err := insert("visit_places", r, false); err != nil {
+			return 0, err
+		}
+	}
 	// Rows about a person: matched by what they say, so restoring twice adds nothing.
 	same := map[string]string{
 		"visit_reviews":  `SELECT 1 FROM visit_reviews WHERE user_id = ? AND start = ? AND end = ? AND status = ?`,

@@ -42,9 +42,10 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Query().Get("view") {
 	case "summary": // what the page draws first: the numbers, the charts, the calendar, the records
+		st.OtherPlaces = nil
 		st.Modes, st.Vehicles, st.Places, st.Groups, st.Country, st.Cities = []StatsMode{}, []StatsVehicle{}, []StatsPlace{}, []StatsGroup{}, []StatsCount{}, []StatsCount{}
 	case "details": // the long lists
-		st = Stats{Years: st.Years, Year: st.Year, Range: st.Range, Totals: st.Totals, Modes: st.Modes, Vehicles: st.Vehicles, Places: st.Places, Groups: st.Groups,
+		st = Stats{Years: st.Years, Year: st.Year, Range: st.Range, Totals: st.Totals, Modes: st.Modes, Vehicles: st.Vehicles, Places: st.Places, OtherPlaces: st.OtherPlaces, Groups: st.Groups,
 			Country: st.Country, Cities: st.Cities, Pending: st.Pending, Stale: st.Stale,
 			Months: [12]StatsMonth{}, ByYear: []StatsYear{}, Days: map[string]float64{}, Records: []StatsRecord{}, Shares: map[string]int64{}}
 	}

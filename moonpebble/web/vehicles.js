@@ -1,7 +1,7 @@
 // Settings → Vehicles: the household's vehicles, and which Home Assistant signal means which one for whom
 // (vehicles.go). Moonpebble decides nothing here: the person setting it up picks the entity, the value that
 // means "in this vehicle", and what that does to a journey.
-import { $, $$, api, esc, icon, S, toast, MODES, isMi, speedUnit, dist, durShort } from "./util.js"
+import { $, $$, api, esc, icon, S, toast, MODES, isMi, speedUnit, dist, durShort, currentUser, ymdOf, hmSpan, fmt } from "./util.js"
 
 // Starting points only: picking a kind fills in a mode, an icon and a speed limit the user has not set
 // themselves. Every one of them stays editable.
@@ -85,7 +85,7 @@ function card(v) {
   const admin = vs.data.admin
   const sub = [kindLabel(v.kind), [v.year || "", v.make, v.model].filter(Boolean).join(" "), v.color].filter(Boolean).join(" · ")
   const phones = [...new Set(v.rules.filter((r) => r.enabled).map((r) => personName(r.user_id)).filter(Boolean))]
-  const detected = !v.rules.length ? `<span class="warn">No signal yet: it is never detected</span>`
+  const detected = !v.rules.length ? `<span class="warn">No phone signals configured</span>`
     : phones.length && phones.length <= 2 ? `Detected by ${esc(nameList(phones))}'s ${phones.length > 1 ? "phones" : "phone"}`
     : `Detected by ${v.rules.length} signal${v.rules.length === 1 ? "" : "s"}`
   const usual = (v.people || []).filter((p) => p.role === "drives").map((p) => personName(p.user_id)).filter(Boolean)
@@ -110,11 +110,20 @@ function card(v) {
       <li>${icon("users", "w-4")}<span>${driver}</span></li>
       <li>${icon("house", "w-4")}<span>${esc(ha)}</span></li>
     </ul>
-    ${admin ? `<footer class="vcard__foot"><button class="btn btn-sm" data-veh-edit="${v.id}">${icon("square-pen", "w-4")} Edit</button></footer>` : ""}
+    <footer class="vcard__foot">
+      ${S.userId ? `<button class="btn btn-sm" data-veh-stats="${v.id}">${icon("chart-column", "w-4")} View stats</button>` : ""}
+      ${admin ? `<button class="btn btn-sm" data-veh-edit="${v.id}">${icon("square-pen", "w-4")} Edit</button>` : ""}
+    </footer>
   </article>`
 }
 
 function wire(body) {
+  $$("[data-veh-stats]", body).forEach((button) => {
+    button.onclick = () => {
+      const v = vs.data.vehicles.find((x) => x.id === Number(button.dataset.vehStats))
+      showVehicleStats(v.id, v.display_text || v.name)
+    }
+  })
   $$("#veh-add").forEach((b) => (b.onclick = () => startEdit(null)))
   $$("[data-veh-edit]").forEach((b) => (b.onclick = () => startEdit(vs.data.vehicles.find((x) => x.id === Number(b.dataset.vehEdit)))))
   $$("[data-veh-del]").forEach((b) => (b.onclick = async () => {
@@ -146,6 +155,136 @@ const shell = ({ title, lead = "", avatar = "", tabs = "", body, foot, sm = fals
   <div class="modal-action veh-foot">${foot}</div></div>`
 const dlgError = (el, msg) => { const p = el.querySelector(".veh-err"); p.textContent = msg; p.hidden = !msg }
 const paneScroll = (el, fn) => { const y = el.querySelector(".veh-pane")?.scrollTop || 0; fn(); const p = el.querySelector(".veh-pane"); if (p) p.scrollTop = y }
+
+export async function renderVehicleStats(body, live) {
+  const user = currentUser()
+  if (!user) {
+    body.innerHTML = '<div class="card">Select a person to see their mileage.</div>'
+    return
+  }
+  const { vehicles } = await api("api/vehicles")
+  if (!live()) return
+  const choices = vehicles.map((v) => [v.id, (v.display_text || v.name) + (v.archived ? " (archived)" : "")])
+  choices.push(["other", "Other vehicles"])
+  body.innerHTML = `<div class="card mileage-page">
+    <div class="mileage-heading"><span class="veh-avatar">${icon("car", "w-5")}</span>
+      <div><h2>Mileage for ${esc(user.name)}</h2><a class="link text-sm" href="#settings/vehicles">Manage vehicles</a></div>
+    </div><div class="mileage-report"></div></div>`
+  mileageReport($(".mileage-report", body), user, choices[0][0], null, choices)
+}
+
+export function showVehicleStats(vehicle, name, year) {
+  const user = currentUser()
+  if (!user) return
+  const el = openDialog()
+  el.innerHTML = shell({
+    title: name, avatar: icon("car", "w-5"), lead: `Mileage for ${user.name}`,
+    body: '<div class="mileage-report"></div>',
+    foot: '<button class="btn btn-sm" data-act="close">Done</button>',
+  })
+  el.showModal()
+  mileageReport($(".mileage-report", el), user, vehicle, year)
+}
+
+// Read a year once, then filter and page the mileage log locally.
+function mileageReport(el, user, vehicle, year, choices) {
+  const latest = ymdOf(user.last ? new Date(user.last * 1000) : new Date()).slice(0, 4)
+  el.innerHTML = `<div class="mileage-controls">
+      ${choices ? `<label class="mileage-vehicle">Vehicle<select class="select select-bordered select-sm" data-car>${opts(choices, vehicle)}</select></label>` : ""}
+      <label>Year <input class="input input-bordered input-sm" type="number" min="1971" max="9999" required value="${year || latest}"></label>
+      <label>Seat <select class="select select-bordered select-sm" data-seat><option value="">All seats</option><option value="driver">Driver</option><option value="passenger">Passenger</option></select></label>
+      <a class="btn btn-sm btn-ghost" download="moonpebble-mileage.csv">${icon("download", "w-4")} CSV</a>
+      </div><div class="mileage-results" aria-live="polite"></div>`
+  const yearInput = $("input", el), seat = $("[data-seat]", el), results = $(".mileage-results", el)
+  const download = $("a[download]", el)
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+  let rows = [], month = -1, controller
+  const sum = (list) => list.reduce((n, r) => n + r.distance_m, 0)
+  function draw() {
+    const y = Number(yearInput.value)
+    const all = rows.filter((r) => !seat.value || r.seat === seat.value)
+    const totals = months.map(() => 0)
+    for (const r of all) totals[r.month] += r.distance_m
+    const max = Math.max(1, ...totals)
+    const list = month < 0 ? all : all.filter((r) => r.month === month)
+    const days = new Set(list.map((r) => r.day)).size
+    const distance = sum(list)
+    const seconds = list.reduce((s, r) => s + r.end - r.start, 0)
+    const start = month < 0 ? 0 : month, end = month < 0 ? 12 : month + 1
+    const date = (m, d) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10)
+    download.href = mileageUrl(vehicle, `&from=${date(start, 1)}&to=${date(end, 0)}&seat=${seat.value}`, user.id)
+    download.hidden = !list.length
+    const period = month < 0 ? String(y) : fmt.month.format(new Date(Date.UTC(y, month, 1)))
+    const metric = (label, value, detail) => `<div><span>${label}</span><b>${value}</b><small>${detail}</small></div>`
+    const longest = list.reduce((n, r) => Math.max(n, r.distance_m), 0)
+    results.innerHTML = `<div class="mileage-overview">
+      <header><h3>${esc(period)}</h3>
+        <button class="btn btn-xs" aria-pressed="${month < 0}" data-month="-1">Full year · ${dist(sum(all))}</button>
+      </header>
+      <div class="mileage-months" role="group" aria-label="Distance by month">
+        ${months.map((m, i) => `<button data-month="${i}" aria-pressed="${month === i}" title="${m} · ${dist(totals[i])}" aria-label="${m} · ${dist(totals[i])}">
+          <span><i style="height:${100 * totals[i] / max}%"></i></span>${m}</button>`).join("")}
+      </div>
+      <div class="mileage-metrics">
+        ${metric("Distance", dist(distance), `${dist(longest)} longest leg`)}
+        ${metric("Travel time", durShort(seconds), `${days} active ${days === 1 ? "day" : "days"}`)}
+        ${metric("Journey legs", list.length, list.length ? `${dist(distance / list.length)} average` : "—")}
+      </div></div>
+      ${list.length ? `<section class="mileage-history"><h3>Journey log</h3><div class="mileage-log"></div></section>` :
+        `<p class="muted text-sm">No matching journeys in ${esc(period)}. Try another year, month or seat.</p>`}`
+    $$("[data-month]", results).forEach((b) => {
+      b.onclick = () => { month = Number(b.dataset.month); draw(); $(`[data-month="${month}"]`, results).focus() }
+    })
+    if (!list.length) return
+    const log = $(".mileage-log", results)
+    function more(offset) {
+      const batch = list.slice(offset, offset + 30)
+      log.insertAdjacentHTML("beforeend", batch.map((r) => `<a href="#map/day/${r.day}" data-act="close">
+        <span class="mileage-route"><b>${esc(r.from || "Unknown start")} ${icon("arrow-right", "w-3")} ${esc(r.to || "Unknown end")}</b>
+        <small>${esc(fmt.short.format(new Date(r.start * 1000)))} · ${hmSpan(r.start, r.end)}</small>${r.ride_along ? `<small class="mileage-shared">${icon("users", "w-3")} Likely shared ride</small>` : ""}</span>
+        <span class="mileage-amount"><b>${dist(r.distance_m)}</b><small>${durShort(r.end - r.start)} · ${esc(r.seat && ROLE[r.seat] || "Seat unknown")}</small></span>
+        ${icon("chevron-right", "w-4")}</a>`).join(""))
+      if (offset + batch.length < list.length) {
+        const button = document.createElement("button")
+        button.className = "btn btn-sm"
+        button.textContent = "Show more"
+        button.onclick = () => { button.remove(); more(offset + batch.length) }
+        log.append(button)
+      }
+    }
+    more(0)
+  }
+  async function load() {
+    controller?.abort()
+    download.hidden = true
+    seat.disabled = true
+    results.textContent = ""
+    if (!yearInput.reportValidity()) return
+    controller = new AbortController()
+    const { signal } = controller
+    results.textContent = "Loading mileage…"
+    try {
+      const query = new URLSearchParams({ user: user.id, vehicle, year: yearInput.value, tz: S.tz })
+      const data = await api("api/mileage?" + query, { signal })
+      if (signal.aborted || !el.isConnected) return
+      rows = data.reverse().map((r) => {
+        const day = ymdOf(new Date(r.start * 1000))
+        return { ...r, day, month: Number(day.slice(5, 7)) - 1 }
+      })
+      seat.disabled = false
+      draw()
+    } catch (err) { if (!signal.aborted) results.textContent = err.message }
+  }
+  seat.onchange = draw
+  yearInput.onchange = load
+  if (choices) $("[data-car]", el).onchange = (event) => {
+    vehicle = event.target.value
+    month = -1
+    load()
+  }
+  el.closest("dialog")?.addEventListener("close", () => controller?.abort())
+  load()
+}
 
 // ---------------------------------------------------------------- the vehicle's dialog
 
@@ -213,8 +352,19 @@ function detectionPane(v) {
   <div class="veh-sect">
     <div class="veh-sect__head"><h4>Signals</h4><button type="button" class="btn btn-sm btn-primary" data-act="sig-add">${icon("plus", "w-4")} Add a signal</button></div>
     ${v.rules.length ? `<ul class="veh-rows">${v.rules.map(signalRow).join("")}</ul>`
-      : `<div class="veh-empty">No signal yet, so this vehicle is never detected.</div>`}
+      : `<div class="veh-empty">No phone signals configured. You can still assign this vehicle on the timeline.</div>`}
     ${v.rules.length ? `<p><button type="button" class="btn btn-sm btn-ghost" data-act="test">${icon("history", "w-4")} Check them against the last ${d.history_days} days</button></p>` : ""}
+  </div>
+  <div class="veh-sect">
+    <h4>GPS passenger detection</h4>
+    ${toggle("ride_along", !v.no_ride_along, "Enable by default for this vehicle",
+      "Match a person's drive to someone already in this vehicle when their GPS tracks stay close. Phone signals and manual corrections still apply.")}
+    ${d.people.length ? `<div class="veh-form">${d.people.map((p) => {
+      const choice = v.people.find((x) => x.user_id === p.id)?.ride_along
+      return field(esc(p.name), `<select class="select select-sm select-bordered" data-ride="${p.id}">
+        ${opts([["", v.no_ride_along ? "Default (off)" : "Default (on)"], ["true", "On"], ["false", "Off"]], choice ?? "")}</select>`)
+    }).join("")}</div>
+    <p class="hint">On and Off override the vehicle default for that person. Changes also apply to past drives.</p>` : ""}
   </div>
   <div class="veh-sect">
     <h4>What it does to a journey</h4>
@@ -308,7 +458,12 @@ function readForm() {
   v.confirm_s = Number(f("confirm_s").value)
   v.no_seat_guess = !f("seat_guess").checked
   v.usual_first = f("usual_first").value === "1"
-  v.people = [...el.querySelectorAll("[data-person]")].filter((x) => x.value !== "either").map((x) => ({ user_id: Number(x.dataset.person), role: x.value }))
+  v.no_ride_along = !f("ride_along").checked
+  v.people = vs.data.people.map(({ id }) => {
+    const role = el.querySelector(`[data-person="${id}"]`).value
+    const match = el.querySelector(`[data-ride="${id}"]`).value
+    return { user_id: id, role, ride_along: match === "" ? undefined : match === "true" }
+  }).filter((p) => p.role !== "either" || p.ride_along !== undefined)
   return v
 }
 
@@ -341,6 +496,11 @@ function wireEditor(el) {
     } else if (k === "mode") { readForm(); vs.draft._modeSet = true; if (vs.draft.mode && vs.draft.influence === "label") vs.draft.influence = "set"; paint() }
     else if (k === "icon") vs.draft._iconSet = true
     else if (k === "seat_guess") repaint()
+    else if (k === "ride_along") {
+      for (const select of el.querySelectorAll("[data-ride]")) {
+        select.options[0].textContent = e.target.checked ? "Default (on)" : "Default (off)"
+      }
+    }
   })
   el.addEventListener("click", async (e) => {
     const t = e.target.closest("[data-act]")
@@ -389,6 +549,8 @@ async function save(btn) {
   try {
     const r = await api(v.id ? `api/vehicles/${v.id}` : "api/vehicles", { method: v.id ? "PUT" : "POST", body: v })
     el.close()
+    forgetVehicleCaches()
+    document.dispatchEvent(new Event("vehicles:changed"))
     toast(r.reading_history?.length ? `${v.name} saved. Reading the last ${vs.data.history_days} days of its signals from Home Assistant…` : `${v.name} saved`)
     await vehiclesTab(vs.body)
   } catch (e) { btn.disabled = false; dlgError(el, e.message) }
@@ -429,7 +591,9 @@ function setupsDialog() {
     else if (b.dataset.id === "shared") {
       // Whoever is alone in it drives; together, the guess decides, with the person picked as the usual driver.
       v.seat_rules.push(blankSeatRule({ company: "alone", seat: "driver" }))
-      v.people = [...(v.people || []).filter((p) => p.user_id !== who), { user_id: who, role: "drives" }]
+      const person = v.people.find((p) => p.user_id === who)
+      if (person) person.role = "drives"
+      else v.people.push({ user_id: who, role: "drives" })
       v.no_seat_guess = false
     }
     el.close()
@@ -628,6 +792,7 @@ export function mileageUrl(vehicle, extra = "", user = S.userId) {
   const q = new URLSearchParams()
   if (user) q.set("user", user)
   if (vehicle) q.set("vehicle", vehicle)
+  if (S.tz) q.set("tz", S.tz)
   return `api/export/mileage.csv?${q}${extra}`
 }
 // Days as runs: Mon–Fri, Sat, Sun.

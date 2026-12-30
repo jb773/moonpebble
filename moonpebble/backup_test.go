@@ -100,7 +100,9 @@ func TestBackupRoundTrip(t *testing.T) {
 	uid, _ := st.CreateUser("Sam", "person.test", "#ff0000")
 	st.AddPlace("Home", 52.52, 13.405, 80)
 	st.SetSetting("units", "mi")
-	_ = uid
+	if _, err := st.db.Exec(`INSERT INTO visit_places(user_id,start,end,target,label) VALUES(?,100,200,'place:1','')`, uid); err != nil {
+		t.Fatal(err)
+	}
 
 	srv := httptest.NewServer(NewServer(&Config{Timeline: defaultTimeline, Loc: loc, DistanceUnit: "km"}, st, nil, nil))
 	defer srv.Close()
@@ -149,6 +151,10 @@ func TestBackupRoundTrip(t *testing.T) {
 	}
 	if us, _ := st2.UsersWithCounts(); len(us) != 1 {
 		t.Fatalf("restore duplicated people: %+v", us)
+	}
+	var nLinks int
+	if err := st2.db.QueryRow(`SELECT COUNT(*) FROM visit_places WHERE user_id=? AND target='place:1'`, us[0].ID).Scan(&nLinks); err != nil || nLinks != 1 {
+		t.Fatalf("restored visit links: %d, %v", nLinks, err)
 	}
 }
 

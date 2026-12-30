@@ -23,6 +23,13 @@ type StatsPlace struct {
 	Group     string  `json:"group,omitempty"`
 }
 
+func placeBefore(a, b StatsPlace) bool {
+	if a.DurationS != b.DurationS {
+		return a.DurationS > b.DurationS
+	}
+	return a.Name < b.Name
+}
+
 // StatsGroup adds up the places of one group (every "Work" office, both homes)
 // and keeps each place's own share, so you see "at work" and which office.
 type StatsGroup struct {
@@ -94,23 +101,24 @@ type StatsRecord struct {
 }
 
 type Stats struct {
-	Years    []int              `json:"years"`
-	Year     int                `json:"year"`
-	Totals   map[string]float64 `json:"totals"`
-	Months   [12]StatsMonth     `json:"months"`
-	ByYear   []StatsYear        `json:"by_year"` // every year with data, oldest first
-	Range    string             `json:"range"`   // "all" or the year
-	Days     map[string]float64 `json:"days"`    // date -> meters
-	Modes    []StatsMode        `json:"modes"`
-	Vehicles []StatsVehicle     `json:"vehicles"`
-	Places   []StatsPlace       `json:"places"`
-	Groups   []StatsGroup       `json:"groups"`
-	Country  []StatsCount       `json:"countries"`
-	Cities   []StatsCount       `json:"cities"`
-	Records  []StatsRecord      `json:"records"`
-	Shares   map[string]int64   `json:"time_shares"` // home, work, other, moving, untracked seconds
-	Pending  int                `json:"geocoding_pending"`
-	Stale    bool               `json:"stale,omitempty"` // served from the last answer; a fresh one is being worked out
+	Years       []int              `json:"years"`
+	Year        int                `json:"year"`
+	Totals      map[string]float64 `json:"totals"`
+	Months      [12]StatsMonth     `json:"months"`
+	ByYear      []StatsYear        `json:"by_year"` // every year with data, oldest first
+	Range       string             `json:"range"`   // "all" or the year
+	Days        map[string]float64 `json:"days"`    // date -> meters
+	Modes       []StatsMode        `json:"modes"`
+	Vehicles    []StatsVehicle     `json:"vehicles"`
+	Places      []StatsPlace       `json:"places"`
+	OtherPlaces []StatsPlace       `json:"other_places,omitempty"`
+	Groups      []StatsGroup       `json:"groups"`
+	Country     []StatsCount       `json:"countries"`
+	Cities      []StatsCount       `json:"cities"`
+	Records     []StatsRecord      `json:"records"`
+	Shares      map[string]int64   `json:"time_shares"` // home, work, other, moving, untracked seconds
+	Pending     int                `json:"geocoding_pending"`
+	Stale       bool               `json:"stale,omitempty"` // served from the last answer; a fresh one is being worked out
 }
 
 func (s *Server) years(u User) []int {
@@ -160,6 +168,12 @@ func (s *Server) computeStats(u User, year int) Stats {
 	modes := map[string]*StatsMode{}
 	vehicles := newStatsVehicles(s.st.vehicleCat())
 	places := map[string]*StatsPlace{}
+	manual := map[string]StatsPlace{}
+	for _, z := range zones {
+		if z.Origin == "user" {
+			manual[z.Name] = StatsPlace{Name: z.Name, Kind: "place", Lat: z.Lat, Lon: z.Lon, Group: z.Group}
+		}
+	}
 	countries, cities := map[string]map[string]bool{}, map[string]map[string]int64{}
 	cityCountry := map[string]string{}
 	var longestDay, longestTrip StatsRecord
@@ -187,13 +201,20 @@ func (s *Server) computeStats(u User, year int) Stats {
 			longestDay = StatsRecord{Label: "Longest day", Date: date, Value: d.DistanceM, Unit: "m"}
 		}
 		visits := 0
-		var tracked int64
+		// Distance and the journey belong to departure. Time shares follow
+		// the clock so the continuation isn't also counted as untracked.
+		midnight := day.AddDate(0, 0, 1).Unix()
+		tracked := max(int64(0), d.FlightUntil-day.Unix())
+		m.MovingS += tracked
+		ya.MovingS += tracked
+		st.Shares["moving"] += tracked
 		for _, e := range d.Entries {
-			tracked += e.End - e.Start
+			seconds := min(e.End, midnight) - e.Start
+			tracked += seconds
 			if e.Kind == "move" {
-				m.MovingS += e.End - e.Start
-				ya.MovingS += e.End - e.Start
-				st.Shares["moving"] += e.End - e.Start
+				m.MovingS += seconds
+				ya.MovingS += seconds
+				st.Shares["moving"] += seconds
 				if e.DistanceM > longestTrip.Value {
 					longestTrip = StatsRecord{Label: "Longest trip", Date: date, Value: e.DistanceM, Unit: "m", Note: e.Mode}
 				}
@@ -261,6 +282,9 @@ func (s *Server) computeStats(u User, year int) Stats {
 			if name == "Unknown place" {
 				continue
 			}
+			if e.PlaceCorrected && e.ZoneID == "" {
+				manual[name] = StatsPlace{Name: name, Kind: kind, Lat: e.Lat, Lon: e.Lon}
+			}
 			p := places[name]
 			if p == nil {
 				p = &StatsPlace{Name: name, Kind: kind, Lat: e.Lat, Lon: e.Lon}
@@ -309,7 +333,7 @@ func (s *Server) computeStats(u User, year int) Stats {
 	for _, p := range places {
 		st.Places = append(st.Places, *p)
 	}
-	sort.Slice(st.Places, func(i, j int) bool { return st.Places[i].DurationS > st.Places[j].DurationS })
+	sort.Slice(st.Places, func(i, j int) bool { return placeBefore(st.Places[i], st.Places[j]) })
 	for key, g := range groupAgg {
 		for _, gp := range groupPlaces[key] {
 			g.Places = append(g.Places, *gp)
@@ -325,6 +349,18 @@ func (s *Server) computeStats(u User, year int) Stats {
 	if len(st.Places) > 20 {
 		st.Places = st.Places[:20]
 	}
+	// Keep the ranking and visited totals intact. Show manually named places
+	// outside the ranking, including saved places with no visits this period.
+	for _, p := range st.Places {
+		delete(manual, p.Name)
+	}
+	for name, p := range manual {
+		if visited := places[name]; visited != nil {
+			p = *visited
+		}
+		st.OtherPlaces = append(st.OtherPlaces, p)
+	}
+	sort.Slice(st.OtherPlaces, func(i, j int) bool { return placeBefore(st.OtherPlaces[i], st.OtherPlaces[j]) })
 	for y := range yearAgg {
 		st.ByYear = append(st.ByYear, *yearAgg[y])
 	}

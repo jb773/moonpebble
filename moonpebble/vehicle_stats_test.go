@@ -130,6 +130,35 @@ func readCSV(t *testing.T, b []byte) [][]string {
 	return rows
 }
 
+func TestMileageDetails(t *testing.T) {
+	f, drive, _ := twoVehicleFixture(t)
+	srv := NewServer(&Config{Timeline: defaultTimeline, Loc: f.loc}, f.st, nil, nil)
+	path := fmt.Sprintf("/api/mileage?user=%d&vehicle=%d", f.u.ID, f.car)
+	for _, tc := range []struct {
+		query         string
+		status, count int
+	}{
+		{"", 400, 0}, {"&year=bad", 400, 0}, {"&year=2025", 200, 0},
+		{"&year=2026&seat=passenger", 200, 0}, {"&year=2026", 200, 1},
+	} {
+		res := httptest.NewRecorder()
+		srv.ServeHTTP(res, httptest.NewRequest("GET", path+tc.query, nil))
+		if res.Code != tc.status {
+			t.Fatalf("%s: %d", tc.query, res.Code)
+		}
+		if res.Code != 200 {
+			continue
+		}
+		var rows []mileageRow
+		if err := json.Unmarshal(res.Body.Bytes(), &rows); err != nil || rows == nil || len(rows) != tc.count {
+			t.Fatalf("%s: %s", tc.query, res.Body)
+		}
+		if len(rows) > 0 && (rows[0].Seat != "driver" || rows[0].DistanceM <= 0 || rows[0].Start < drive.Start || rows[0].End > drive.End) {
+			t.Fatalf("driver leg: %+v", rows[0])
+		}
+	}
+}
+
 func TestMileageCSV(t *testing.T) {
 	f, drive1, drive2 := twoVehicleFixture(t)
 	f.st.AddPlace("Café, Mitte", 52.52, 13.405, 120) // a comma in a place name

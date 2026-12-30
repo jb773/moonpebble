@@ -22,19 +22,20 @@ import (
 )
 
 type Server struct {
-	cfg        *Config
-	st         *Store
-	ha         *HA
-	geo        *Geocoder
-	rep        *Reporter
-	mux        *http.ServeMux
-	importMu   sync.Mutex // one import at a time keeps memory predictable
-	exportMu   sync.Mutex // one folder export at a time
-	exportSt   sync.Mutex // guards exportInfo
-	exportInfo ExportStatus
-	exportCh   chan struct{} // wakes the folder export when its setting changes
-	jobsMu     sync.Mutex
-	jobs       map[string]*importJob // uploads that were finished or canceled, by upload id
+	placeIndexes placeIndexCache
+	cfg          *Config
+	st           *Store
+	ha           *HA
+	geo          *Geocoder
+	rep          *Reporter
+	mux          *http.ServeMux
+	importMu     sync.Mutex // one import at a time keeps memory predictable
+	exportMu     sync.Mutex // one folder export at a time
+	exportSt     sync.Mutex // guards exportInfo
+	exportInfo   ExportStatus
+	exportCh     chan struct{} // wakes the folder export when its setting changes
+	jobsMu       sync.Mutex
+	jobs         map[string]*importJob // uploads that were finished or canceled, by upload id
 }
 
 // NewServer builds the HTTP handler (used by tests).
@@ -74,6 +75,7 @@ func newServer(cfg *Config, st *Store, ha *HA, geo *Geocoder) *Server {
 	s.mux.HandleFunc("GET /api/export.gpx", s.handleExportGPX)
 	s.mux.HandleFunc("GET /api/export/daily.zip", s.handleExportDaily)
 	s.mux.HandleFunc("GET /api/export/mileage.csv", s.handleExportMileage)
+	s.mux.HandleFunc("GET /api/mileage", s.handleMileage)
 	s.mux.HandleFunc("GET /api/backup.zip", s.handleBackup)
 	s.mux.HandleFunc("GET /api/export/status", s.handleExportStatus)
 	s.mux.HandleFunc("POST /api/export/run", s.handleExportRun)
@@ -109,6 +111,7 @@ func newServer(cfg *Config, st *Store, ha *HA, geo *Geocoder) *Server {
 	s.mux.HandleFunc("GET /api/integration/entities", s.handleIntegrationEntities)
 	s.mux.HandleFunc("POST /api/integration/press/{key}", s.handleIntegrationPress)
 	s.mux.HandleFunc("GET /api/me", s.handleMe)
+	s.mux.HandleFunc("PUT /api/incognito", s.handleIncognito)
 	s.mux.HandleFunc("GET /api/users", s.handleUsers)
 	s.mux.HandleFunc("POST /api/users", s.handleCreateUser)
 	s.mux.HandleFunc("PUT /api/users/{id}", s.handleUpdateUser)
@@ -117,6 +120,9 @@ func newServer(cfg *Config, st *Store, ha *HA, geo *Geocoder) *Server {
 	s.mux.HandleFunc("GET /api/sources/unassigned", s.handleUnassigned)
 	s.mux.HandleFunc("GET /api/geocode/nearby", s.handleGeoNearby)
 	s.mux.HandleFunc("GET /api/geocode/search", s.handleGeoSearch)
+	s.mux.HandleFunc("POST /api/trips/{id}/vehicle", s.handleTripVehicle)
+	s.mux.HandleFunc("POST /api/visits/place", s.handleVisitPlace)
+	s.mux.HandleFunc("GET /api/visits/place-names", s.handleVisitPlaceNames)
 	s.mux.HandleFunc("POST /api/visits/review", s.handleReview)
 	s.mux.HandleFunc("POST /api/modes", s.handleModeOverride)
 	s.mux.HandleFunc("POST /api/vehicles/override", s.handleVehicleOverride)
@@ -421,7 +427,7 @@ func buildDayUntil(st *Store, sources []string, dayStart time.Time, loc *time.Lo
 	}
 	// The day's fixes, judged by the stray filter with the fixes around the day in view, and the last
 	// believable fix before it (dayread.go).
-	raw, before := st.dayPoints(sources, dayStart.Unix(), until, cfg.MaxAccuracyM)
+	raw, before, after := st.dayPoints(sources, dayStart.Unix(), until, cfg.MaxAccuracyM)
 	var pts []Point
 	var lastTS int64 = -1
 	for _, p := range raw {
@@ -448,7 +454,10 @@ func buildDayUntil(st *Store, sources []string, dayStart time.Time, loc *time.Lo
 	if dv != nil {
 		dv.loc = dayStart.Location()
 	}
-	day := BuildDayWith(pts, seed, dayStart.Unix(), dayEnd.Unix(), now, cfg, zones, dv)
+	if until < dayEnd.Unix() || after != nil && after.TS > now {
+		after = nil
+	}
+	day := buildTimeline(pts, seed, after, dayStart.Unix(), dayEnd.Unix(), now, cfg, zones, dv)
 	// Stops with no zone or place get an address, like Dawarich's geocoded visits.
 	for i := range day.Entries {
 		e := &day.Entries[i]

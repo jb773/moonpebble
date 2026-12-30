@@ -82,9 +82,18 @@ type Entry struct {
 	Vehicle *EntryVehicle `json:"vehicle,omitempty"`
 	FromIdx int           `json:"-"`
 	ToIdx   int           `json:"-"`
+
+	Estimated     bool `json:"estimated,omitempty"`
+	TimeUncertain bool `json:"time_uncertain,omitempty"`
+
+	PlaceCorrected bool `json:"place_corrected,omitempty"`
+	originalZone   string
 }
 
 type DaySummary struct {
+	FlightUntil     int64 `json:"flight_until,omitempty"` // continuation only, counted on departure day
+	awaitingArrival bool
+
 	DayNote   string        `json:"day_note,omitempty"` // the person's note on the day
 	DayNoteID int64         `json:"day_note_id,omitempty"`
 	Pending   int           `json:"geocoding_pending"`
@@ -115,12 +124,15 @@ func BuildDay(pts []Point, seed *Point, dayStart, dayEnd, now int64, cfg Timelin
 
 // BuildDayWith is BuildDay knowing which vehicles the person was in (nil: none set up).
 func BuildDayWith(pts []Point, seed *Point, dayStart, dayEnd, now int64, cfg TimelineConfig, zones []Zone, dv *dayVehicles) DaySummary {
+	return buildTimeline(pts, seed, nil, dayStart, dayEnd, now, cfg, zones, dv)
+}
+
+func buildTimeline(pts []Point, seed, after *Point, dayStart, dayEnd, now int64, cfg TimelineConfig, zones []Zone, dv *dayVehicles) DaySummary {
 	spans := dv.spans()
+	var sum DaySummary
 	clean := make([]Point, 0, len(pts)+1)
 	if seed != nil {
-		s := *seed
-		s.TS = dayStart
-		clean = append(clean, s)
+		clean = append(clean, *seed)
 	}
 	for _, p := range pts {
 		if p.Acc != nil && *p.Acc > cfg.MaxAccuracyM {
@@ -129,10 +141,25 @@ func BuildDayWith(pts []Point, seed *Point, dayStart, dayEnd, now int64, cfg Tim
 		clean = append(clean, p)
 	}
 	if cfg.JumpFilter {
-		clean = dropGlitches(clean)          // stray points (glitch.go)
+		clean = dropGlitches(clean) // stray points (glitch.go)
+	}
+	// Judge the gap with the real timestamps, after rejecting stray fixes.
+	// Only ordinary stays and ground journeys need a seed at midnight.
+	if seed != nil && len(clean) > 0 && clean[0].TS == seed.TS {
+		if len(clean) > 1 && overnightFlight(clean[0], clean[1]) {
+			sum.FlightUntil = clean[1].TS
+			clean = clean[1:]
+			seed = nil
+		} else {
+			clean[0].TS = dayStart
+		}
+	}
+	if cfg.JumpFilter {
 		clean = hideZoneJitter(clean, zones) // still at a place, as Home Assistant sees it (noise.go)
 	}
-	sum := DaySummary{Entries: []Entry{}, Track: make([][3]float64, 0, len(clean))}
+	clean, recovered := recoverDepartures(clean)
+	sum.Entries = []Entry{}
+	sum.Track = make([][3]float64, 0, len(clean))
 	for _, p := range clean {
 		sum.Track = append(sum.Track, [3]float64{float64(p.TS), p.Lat, p.Lon})
 	}
@@ -147,6 +174,14 @@ func BuildDayWith(pts []Point, seed *Point, dayStart, dayEnd, now int64, cfg Tim
 	if now < horizon {
 		horizon = now
 	}
+	last := clean[len(clean)-1]
+	hasLast := last.TS >= dayStart && !(seedKept && len(clean) == 1)
+	sum.awaitingArrival = hasLast && after == nil && now-last.TS < maxFlightGap
+	outbound := hasLast && after != nil && overnightFlight(last, *after)
+	if outbound {
+		horizon = last.TS
+	}
+	flights := continuousFlights(clean, recovered)
 
 	// 1. Stay-point detection with a running centroid.
 	type stay struct {
@@ -157,9 +192,22 @@ func BuildDayWith(pts []Point, seed *Point, dayStart, dayEnd, now int64, cfg Tim
 	var stays []stay
 	n := len(clean)
 	for i := 0; i < n; {
+		if flights[i] == -1 {
+			i++
+			continue
+		}
 		clat, clon := clean[i].Lat, clean[i].Lon
 		j := i
-		for j+1 < n && haversine(clat, clon, clean[j+1].Lat, clean[j+1].Lon) <= cfg.StayRadiusM {
+		for j+1 < n {
+			next := &clean[j+1]
+			if haversine(clat, clon, next.Lat, next.Lon) > cfg.StayRadiusM {
+				if !holdDeparture(clean[i:j+1], *next, clean[j+2:], clat, clon, cfg, zones) {
+					break
+				}
+				// Keep the timestamp and raw store intact. Live status also reads Track.
+				next.Lat, next.Lon = clat, clon
+				sum.Track[j+1][1], sum.Track[j+1][2] = clat, clon
+			}
 			j++
 			k := float64(j - i + 1)
 			clat += (clean[j].Lat - clat) / k
@@ -172,7 +220,10 @@ func BuildDayWith(pts []Point, seed *Point, dayStart, dayEnd, now int64, cfg Tim
 			next := clean[j+1]
 			d := haversine(clat, clon, next.Lat, next.Lon)
 			need := travelSeconds(d)
-			if gap := next.TS - end; gap > cfg.SilenceGapSec {
+			gap := next.TS - end
+			// Keep the observed window when a recovered flight already fits it.
+			flightWindow := flights[j] > j || recovered[j] && d >= minFlightM && kmh(d, gap) >= 450
+			if gap > cfg.SilenceGapSec && !flightWindow {
 				ahead := min64(gap/10, 120)
 				if d >= 1000 {
 					// Far enough that the drive takes more than the usual lead: a first fix 2 km out, after five
@@ -180,7 +231,7 @@ func BuildDayWith(pts []Point, seed *Point, dayStart, dayEnd, now int64, cfg Tim
 					ahead = max(ahead, need)
 				}
 				end = next.TS - min64(ahead, gap)
-			} else if gap < need {
+			} else if gap < need && !flightWindow {
 				// Too little time to get there from the last fix. When that fix is the stay's position written
 				// again (an import repeats the last fix it had), the person was last seen at the first of those
 				// copies and left in time to make the trip: a 1 km walk after a quiet quarter of an hour is not
@@ -220,7 +271,7 @@ func BuildDayWith(pts []Point, seed *Point, dayStart, dayEnd, now int64, cfg Tim
 	stays = merged
 
 	// 3. Emit stays and the moves between them.
-	addMove := func(from, to int, start, end int64) {
+	emitMove := func(from, to int, start, end int64) {
 		if to < from || end <= start {
 			return
 		}
@@ -252,11 +303,40 @@ func BuildDayWith(pts []Point, seed *Point, dayStart, dayEnd, now int64, cfg Tim
 			// A leg's top speed is read the same way as the journey's, so it is never above it.
 			segs[i].MaxKmh = math.Round(math.Min(segs[i].MaxKmh, math.Max(maxKmh, segs[i].AvgKmh))*10) / 10
 		}
+		uncertain := d >= glitchMinDist && d > glitchMaxSpeed*float64(end-start)
+		if uncertain {
+			// Keep the displacement, but don't publish a fabricated speed or mode.
+			avgKmh, maxKmh = 0, 0
+			segs = []Segment{{Mode: "unknown", Start: start, End: end, DistanceM: math.Round(d)}}
+		}
 		sum.Entries = append(sum.Entries, Entry{
 			Kind: "move", Start: start, End: end, DistanceM: math.Round(d), Segments: segs,
+			Estimated: !uncertain && (recovered[from] || start != clean[from].TS), TimeUncertain: uncertain,
 			Mode: dominantMode(segs), Points: to - from + 1, FromIdx: from, ToIdx: to,
 			AvgKmh: avgKmh, MaxKmh: math.Round(maxKmh*10) / 10,
 		})
+	}
+	// Isolate a recovered crossing even if its origin was a single fix
+	// during a short transfer. Keep the approach and onward legs separate.
+	addMove := func(from, to int, start, end int64) {
+		for k := from; len(recovered) > 0 && k < to; k++ {
+			stop := flights[k]
+			if _, split := recovered[k]; !split && stop <= k {
+				continue
+			}
+			if k > from {
+				emitMove(from, k, start, clean[k].TS)
+				start = clean[k].TS
+			}
+			if stop > k && stop <= to {
+				sum.addFlight(k, stop)
+				k = stop - 1
+			} else {
+				emitMove(k, k+1, start, clean[k+1].TS)
+			}
+			from, start = k+1, clean[k+1].TS
+		}
+		emitMove(from, to, start, end)
 	}
 	cursor := 0
 	cursorTS := clean[0].TS
@@ -280,6 +360,10 @@ func BuildDayWith(pts []Point, seed *Point, dayStart, dayEnd, now int64, cfg Tim
 	}
 	if cursor < n {
 		addMove(max(cursor-1, 0), n-1, cursorTS, clean[n-1].TS)
+	}
+	if outbound {
+		sum.Track = append(sum.Track, [3]float64{float64(after.TS), after.Lat, after.Lon})
+		sum.addFlight(n-1, n)
 	}
 	sum.DistanceM = math.Round(sum.DistanceM)
 	sameVehicleAcrossStops(sum.Entries, clean, spans)

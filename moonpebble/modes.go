@@ -27,13 +27,13 @@ type Segment struct {
 	Vehicle     int64  `json:"vehicle,omitempty"`
 	VehicleRole string `json:"vehicle_role,omitempty"`
 	VehicleNote string `json:"vehicle_note,omitempty"`
-	// Why the leg has its vehicle: signal (a rule matched), fill (the same trip's next or previous leg had it) or
-	// corrected (the person said so, including "not in a vehicle"). VehicleSignal is the entity and the value that
-	// matched, for a leg whose vehicle came from a signal.
+	// Why the leg has its vehicle: signal (a rule matched), fill (an adjacent leg had it),
+	// ride_along (matching drive) or corrected (set by hand, including "not in a vehicle").
+	// VehicleSignal is the entity and value that matched for a signal.
 	VehicleFrom   string `json:"vehicle_from,omitempty"`
 	VehicleSignal string `json:"vehicle_signal,omitempty"`
 	// VehicleSeatWhy says how the seat was settled: signal (set on the signal), rule:N (the vehicle's Nth seat rule),
-	// strong, usually, alone, unsure (nothing settled it) or off (the rules left it open and guessing is off).
+	// strong, usually, alone, ride_along (matching driver), unsure (nothing settled it) or off (the rules left it open and guessing is off).
 	VehicleSeatWhy string `json:"vehicle_seat_why,omitempty"`
 }
 

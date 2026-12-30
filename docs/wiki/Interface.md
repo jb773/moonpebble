@@ -41,6 +41,16 @@ My data pages:
   range out as GeoJSON or GPX.
 - **Places:** *Add home*, *Add work* and *Create place* (search an address, pick a result), a
   filter, sorting and *show on map*.
+- **Vehicle stats** shows monthly mileage and a journey log for the selected person. Select a month
+  on the chart to filter the log, then select a journey to open its timeline.
 - **Imports:** sortable columns, the dates each import covers, and *show on the map*.
 - **Layers → Edit speed color gradient:** your own speeds and colors for speed-colored routes.
 - **Navbar:** the logo and a help menu (getting started, shortcuts).
+
+## Correcting the map
+
+Choose **Tools → Create place**, then tap the location. **Cancel** or **Esc** stops placement. You can also tap a GPS point and choose **Add place here**. In a visit’s **Change place → Map view**, select a numbered pin or tap an empty spot to create a shared place. Saving the place creates it immediately. Save the visit to link it. A manual place assignment confirms the visit automatically.
+
+Choose **Tools → Edit points**. Hover over a dot to see its time or the number of overlapping points. Tap a stack to choose a point by date, time (including seconds) and ID. If you drag a stack, choose which point to move before confirming. Drag a dot to preview a move, then choose **Save point** to apply it or **Cancel** to discard it. Tap a dot to edit coordinates and the date and time in your device’s time zone. A timestamp must be unique for its source. Moving a point across midnight can move it to another day. Use **Undo** to revert a change.
+
+Original fixes from point edits and deletions remain in the local database and full backups beyond the undo history. Ordinary track exports use the edited history.

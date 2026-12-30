@@ -74,6 +74,31 @@ You can then remove the Mosquitto broker if nothing else uses it.
 `<p>` is the HA person's id (`person.ana` → `ana`), or the name for people not linked to
 HA. Values update within 30 seconds of a new fix, and every 5 minutes otherwise.
 
+### Home and away automations
+
+Use the **Place** sensor's `zone` attribute to check whether someone is home, even if
+you renamed Home. For example, a Home Assistant template condition for Ana is
+`{{ is_state_attr('sensor.moonpebble_ana_place', 'zone', 'zone.home') }}`.
+For a departure trigger, listen for `moonpebble_departed` with
+`event_data: { person: person.ana, zone: zone.home }`. Use `moonpebble_arrived`
+with the same filters for the return. An unavailable sensor alone doesn't mean someone left.
+
+With GPS noise filtering enabled, Moonpebble keeps an established stay through one
+imprecise reading outside the stay if its accuracy circle still reaches the zone or
+saved place. This applies when accuracy is worse than 30 m and speed is missing
+or below 1 m/s. A second reading outside the stay can confirm a departure. A clear
+reading farther away, movement at 1 m/s or faster, or a fix matching another place
+can report it immediately. If the phone stops reporting, confirmation can be delayed.
+
+The person card uses Moonpebble's zone and arrival time. Tap the status line
+to see Place history, including named stops and Traveling. This works even
+if you rename the Place or Timeline entity. If the card can't find Place,
+check that the person's Moonpebble Place sensor is enabled and available.
+Home Assistant's own `person` history and the raw GPS
+readings remain independent.
+
+### Recorder
+
 The timeline sensor's attributes change all day. If you don't want them in the recorder
 database:
 
@@ -164,8 +189,9 @@ Moonpebble has two places in Home Assistant, and they do different jobs:
   so there is nothing to look for on another page.
 - **A dashboard** holds glanceable cards: where everyone is, today's numbers, a map. *Settings → Home
   Assistant → On a dashboard → Add a Moonpebble dashboard* builds one, or add single cards from any
-  dashboard's *Add card → Moonpebble*. Each person card has an *Open timeline* button that opens the app, in
-  the sidebar if it is shown there and through the add-on's own page if not.
+  dashboard's *Add card → Moonpebble*. Tap a person card header, *Open timeline*, or a person in the People or Day card to open the
+  person and day shown on the card through the sidebar or the add-on's own page. This leaves your saved
+  person selection unchanged. Tapping an address opens history for the sensor supplying it when available.
 
 Use either or both. The sidebar alone is enough if you only want the app.
 
@@ -179,7 +205,7 @@ French, Spanish, Dutch), 12/24-hour clock, time zone and units.
 
 | Card | Shows |
 |---|---|
-| `custom:moonpebble-person-card` | One person. A status ring on their picture (green at a place, pulsing while traveling, gray when silent), where they are and since when, battery, and a live trip banner that names the vehicle (*Driving · Highlander*), and the vehicle of each journey in the timeline. Today's distance / visits / trips / moving time (or this month). A **day bar** of where the hours went, their route on HA's map, and the day's timeline with the current stop marked *now*. Tapping the header opens the person's more-info. |
+| `custom:moonpebble-person-card` | One person. A status ring on their picture (green at a place, pulsing while traveling, gray when silent), where they are and since when, battery, and a live trip banner that names the vehicle (*Driving · Highlander*), and the vehicle of each journey in the timeline. Today's distance / visits / trips / moving time (or this month). A **day bar** of where the hours went, their route on HA's map, and the day's timeline with the current stop marked *now*. The header opens that person's timeline. Set the tap action to `more-info` to open Home Assistant's person details instead. |
 | `custom:moonpebble-people-card` | Everyone at a glance, as a list (with a tiny route) or a grid: who is where, since when, how far today, a small vehicle icon beside anyone in one, and a home / away summary. |
 | `custom:moonpebble-day-card` | The household's day as 24-hour strips, like HA's history graphs: where each person was and when, with a marker for now. Hover or tab through a block for place, times and duration. |
 | `custom:moonpebble-activity-card` | Distance, time moving, visits or trips per day, for 7, 14 or 30 days, with totals and daily averages. Beyond 7 days it asks HA's long-term statistics for the distance sensors. |

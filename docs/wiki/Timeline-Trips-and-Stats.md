@@ -27,6 +27,21 @@ is a flight of about 5,800 km and seven hours, not a stay at the airport until t
 counts in the day's distance, in Stats and in the modes. The stop before it ends early enough to have made the
 journey. Two fixes in the same place, hours apart, are not a trip.
 
+**Estimated journeys.** A phone can repeat a cached position when it reconnects. If the next fix
+would require faster-than-aircraft travel, Moonpebble checks earlier copies of the same position
+from that source. When an earlier fix makes the journey plausible, the timeline uses it to estimate
+departure. The original readings remain available. An approximate start (≈) and **Est.** duration
+indicate inferred timing, including departures inferred during a reporting gap. These times can
+include waiting or taxiing. If the journey still requires an impossible speed, **Time uncertain**
+appears instead. The distance remains in the day total, with no inferred speed or travel mode.
+
+**Flights across midnight.** When GPS fixes on either side of midnight support a flight,
+the departure day shows the whole estimated flight and its distance. The next day shows
+“Flight continued from yesterday” with the estimated arrival time. Trips and Stats count
+the distance once, on the departure day. Time shares split the moving time at midnight.
+Repeated GPS positions in the air can also appear as one flight when the route and overall
+speed support continuous travel. Its distance follows the recorded path, including turns.
+
 **The calendar's shading** (Less to More) follows how much you moved, not how many points there are:
 the distance between places, with each trip counting as one more kilometer, so a day of errands outweighs one
 straight line and a day pottering around the house stays at the lightest shade. Roughly: under 1 km is the
@@ -50,6 +65,8 @@ lightest, then 5, 20 and 60 km. Days with nothing recorded have no shade.
     apart; a stop at the shop does.
   - A fast "cycling" leg that starts or ends at a stop of up to 90 minutes next to a drive is the same car, unless
     the phone said it was on a bike.
+  - Tap a stop to locate it on the map. Choose the pencil beside it to edit. Use **Change place** to [correct one visit or review nearby matches](Place-Names.md#correct-a-visit).
+  - The visit menu opens as a bottom sheet on a phone and a dialog on desktop. It groups place, note and review actions together. Use the chart icon beside the place name to open place stats. The three-dot **Day actions** menu beside the date lets you select visits, write a day note or add a place on the map.
   - Confirm one, all, or a selection; decline ("not a visit": it folds into the trip
     around it); or merge visits.
   - Decisions are stored as time ranges, so they survive new data arriving, and every
@@ -63,6 +80,14 @@ lightest, then 5, 20 and 60 km. Days with nothing recorded have no shade.
   and a day-by-day summary. Each trip card shows its route on the map. Trips are grouped by year
   and month (the month they started in) by default; switch to *By year* or *All* above the list.
   Moonpebble suggests trips from runs of days spent more than 80 km (50 mi) from home.
+  - Multi-day trips run from the last departure from home on the first day to the
+    first return home on the last day. Morning errands before leaving and drives
+    after you get back stay in your timeline and out of the trip. Moonpebble uses
+    your home zone, places named Home or in the Home group, or its estimate of
+    where you usually stay. If a departure or return is missing, the selected
+    boundary on that side stays in effect. Single-day trips keep their selected times.
+  - Open a saved trip and choose **Set vehicle for drives** under *How you moved*
+    to [assign a vehicle](Vehicles.md#assign-a-vehicle-to-a-trip).
 - **Stats:** per year:
   - Distance by month and a calendar of active days.
   - How you moved and where your time went.

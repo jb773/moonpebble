@@ -323,13 +323,40 @@ is reported separately as `role`: `driver`, `passenger` or `unknown`.
 - One person alone in a vehicle is the driver when they *usually drive* or *either* it, `unknown` when
   they usually ride (a child's phone paired to the family car is not driving it).
 
-### Ride-along (phase 3)
+### Ride-along (built)
 
-Kids, partners on iPhones without the Shortcut, visitors: people whose phones do not pair. Person B,
-moving with no vehicle of their own, whose track stays within about 150 m of person A's for at least 80%
-of the overlap, with starts and ends within a few minutes, while A is attributed vehicle V: B is in V as
-a passenger, `VehicleFrom = ride_along`. This also fixes B's mode, which is often the worst-detected in
-a household because their phone reports least.
+Each vehicle enables GPS matching by default. A nullable preference on each
+vehicle/person pair overrides that default for the person receiving the inferred
+assignment. Filter ineligible vehicles before resolving conflicting matches.
+These settings leave direct evidence available to other riders. Vehicle and person
+deletion and backup ID remapping use the existing vehicle and vehicle_people rows.
+
+After corrections, compare unassigned driving legs with independently attributed drives on
+the same local day. Only load a peer's timeline when a signal or vehicle correction overlaps.
+Use the cleaned tracks before simplification and never chain inferences. Shared sources,
+archived vehicles and conflicting vehicle matches are excluded.
+
+Both legs must cover at least 1 km and overlap for at least three minutes and
+80% of the longer leg. Normally, starts and ends must be within two minutes.
+Compare every 15 seconds, interpolating
+gaps up to 65 seconds. Require 80% of samples within 35 m, half within 18 m, and at least
+500 m displacement between close matches. Missing samples count against the match.
+
+For sparse tracking, allow up to eight minutes of difference at either end only
+when the overlap lasts at least ten minutes, both drives cover at least 5 km and
+the shorter distance is at least 80% of the longer one. One track must have at
+least three times as many fixes as the other, with the sparse track averaging
+at most one fix per 75 seconds. Compare actual sparse fixes against the denser
+track, counting each minute with observations once. Require at least seven
+observed minutes, 80% within 125 m and 20 seconds, three within 35 m and five
+seconds spanning at least 1 km, and one within 18 m at the recorded time.
+Matches must cover both outer fifths of the drive with no gap over 40% of
+the overlap. Never interpolate across long gaps in either track.
+
+Set `VehicleFrom = ride_along` and apply the vehicle's seat rules with the matching people
+present. A known driver implies passenger when automatic guessing is enabled and no explicit
+rule applies. Keep uncertain seats unknown. This inference leaves modes, live presence and
+stored points unchanged.
 
 ### Transit signals (phase 3)
 

@@ -91,7 +91,11 @@ func (s *Server) tripDays(t Trip, u User, loc *time.Location, fn func(day time.T
 	d := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, loc)
 	zones := s.allZones()
 	for ; d.Unix() < t.End && d.Before(time.Now()); d = d.AddDate(0, 0, 1) {
-		fn(d, cachedUserDay(s.st, u, d, loc, s.cfg.Timeline, zones))
+		day := cachedUserDay(s.st, u, d, loc, s.cfg.Timeline, zones)
+		if t.Start > d.Unix() || t.End < d.AddDate(0, 0, 1).Unix() {
+			day = tripSlice(day, t)
+		}
+		fn(d, day)
 	}
 }
 
@@ -110,6 +114,8 @@ func (s *Server) summarize(t Trip, detail bool) (TripSummary, []TripDay, []TripP
 	countries, cities := map[string]bool{}, map[string]bool{}
 	homeCities := map[string]bool{}
 	atHome := s.homeTest(*u, loc, time.Unix(t.Start, 0).In(loc).AddDate(-2, 0, 0))
+	t = s.tripWindow(t, *u, loc, atHome)
+	sum.Trip = t
 	places := map[string]*TripPlace{}
 	var days []TripDay
 	var route [][3]float64
@@ -118,9 +124,6 @@ func (s *Server) summarize(t Trip, detail bool) (TripSummary, []TripDay, []TripP
 	s.tripDays(t, *u, loc, func(day time.Time, d DaySummary) {
 		td := TripDay{Date: day.Format("2006-01-02")}
 		for _, e := range d.Entries {
-			if e.End < t.Start || e.Start > t.End {
-				continue
-			}
 			if e.Kind == "move" {
 				td.DistanceM += e.DistanceM
 				// Every metre in one mode, so "How you moved" adds up to the distance.
@@ -174,7 +177,7 @@ func (s *Server) summarize(t Trip, detail bool) (TripSummary, []TripDay, []TripP
 			}
 			p.DurationS += e.End - e.Start
 		}
-		if len(d.Track) > 0 || td.Visits > 0 {
+		if len(d.Track) > 0 || td.Visits > 0 || td.DistanceM > 0 {
 			sum.Days++
 		}
 		sum.DistanceM += td.DistanceM
@@ -207,15 +210,17 @@ func (s *Server) locNow() *time.Location {
 // ---- suggestions ----
 
 type TripSuggestion struct {
-	Name       string     `json:"name"`
-	Names      []string   `json:"names"` // the name above and other ways to say it, to pick from
-	Route      string     `json:"route"` // the way it went, as an encoded polyline, to draw before it is added
-	Stops      []SuggStop `json:"stops"` // where it stopped, well away from home, to label on that map
-	Start      int64      `json:"start"`
-	End        int64      `json:"end"`
-	Days       int        `json:"days"`
-	DistanceM  float64    `json:"distance_m"`
-	FarthestKm float64    `json:"farthest_km"`
+	SelectedStart int64      `json:"selected_start,omitempty"`
+	SelectedEnd   int64      `json:"selected_end,omitempty"`
+	Name          string     `json:"name"`
+	Names         []string   `json:"names"` // the name above and other ways to say it, to pick from
+	Route         string     `json:"route"` // the way it went, as an encoded polyline, to draw before it is added
+	Stops         []SuggStop `json:"stops"` // where it stopped, well away from home, to label on that map
+	Start         int64      `json:"start"`
+	End           int64      `json:"end"`
+	Days          int        `json:"days"`
+	DistanceM     float64    `json:"distance_m"`
+	FarthestKm    float64    `json:"farthest_km"`
 }
 
 // SuggStop is a place a suggested trip stopped at.
@@ -229,7 +234,7 @@ type SuggStop struct {
 // else their most-stayed place.
 func (s *Server) home(u User, loc *time.Location, from time.Time) (float64, float64, bool) {
 	for _, z := range s.allZones() {
-		if z.ID == "zone.home" || strings.EqualFold(z.Name, "home") {
+		if z.ID == "zone.home" || z.inGroup("home") || strings.EqualFold(z.Name, "home") {
 			return z.Lat, z.Lon, true
 		}
 	}
@@ -317,8 +322,7 @@ func (s *Server) suggestTrips(u User) []TripSuggestion {
 		track    [][3]float64
 	}
 	var away []awayDay
-	for _, day := range s.dataDays(u, from, now, loc) {
-		d := cachedUserDay(s.st, u, day, loc, s.cfg.Timeline, zones)
+	makeDay := func(day time.Time, d DaySummary) awayDay {
 		ad := awayDay{day: day, dist: d.DistanceM, track: d.Track}
 		for _, p := range d.Track {
 			ad.far = math.Max(ad.far, haversine(homeLat, homeLon, p[1], p[2]))
@@ -335,6 +339,12 @@ func (s *Server) suggestTrips(u User) []TripSuggestion {
 				ad.stays = append(ad.stays, e)
 			}
 		}
+		return ad
+	}
+	home := s.homeTest(u, loc, from)
+	dayData := func(day time.Time) DaySummary { return cachedUserDay(s.st, u, day, loc, s.cfg.Timeline, zones) }
+	for _, day := range s.dataDays(u, from, now, loc) {
+		ad := makeDay(day, dayData(day))
 		if ad.far > 80000 {
 			away = append(away, ad)
 		}
@@ -350,6 +360,15 @@ func (s *Server) suggestTrips(u User) []TripSuggestion {
 		start := run[0].day
 		end := run[len(run)-1].day.AddDate(0, 0, 1).Add(-time.Second)
 		sg := TripSuggestion{Start: start.Unix(), End: end.Unix(), Days: len(run)}
+		if len(run) > 1 {
+			last := len(run) - 1
+			a, b := dayData(start), dayData(run[last].day)
+			window := homeWindow(Trip{Start: sg.Start, End: sg.End}, a, b, home)
+			sg.SelectedStart, sg.SelectedEnd = sg.Start, sg.End
+			sg.Start, sg.End = window.Start, window.End
+			run[0] = makeDay(start, tripSlice(a, window))
+			run[last] = makeDay(run[last].day, tripSlice(b, window))
+		}
 		var far awayDay
 		for _, a := range run {
 			sg.DistanceM += a.dist
@@ -688,7 +707,7 @@ func (s *Server) handleTrip(w http.ResponseWriter, r *http.Request) {
 	if places == nil {
 		places = []TripPlace{}
 	}
-	writeJSON(w, map[string]any{"trip": sum, "days": days, "places": places})
+	writeJSON(w, map[string]any{"trip": sum, "selected": t, "days": days, "places": places})
 }
 
 func (s *Server) handleSuggestTrips(w http.ResponseWriter, r *http.Request) {

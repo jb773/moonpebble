@@ -102,7 +102,6 @@
 
 /* Visit editor extras: nearby suggestions, a hint, review actions. */
 .visit-editor__hint { margin: .1rem 0 0; font-size: .6875rem; color: oklch(var(--bc) / .55); }
-.visit-editor__foot { flex-wrap: wrap; gap: .25rem; }
 .visit-editor__suggestions { display: grid; gap: .3rem; max-height: 14rem; overflow-y: auto; }
 .review-undo { list-style: none; margin: 0 .5rem .5rem; padding: 0; display: grid; gap: .2rem; font-size: .75rem; color: oklch(var(--bc) / .7); }
 .review-undo li { display: flex; justify-content: space-between; align-items: center; }
@@ -121,11 +120,6 @@
 /* Edit-points bar centred over the map in view (see the docked layout below). */
 
 /* Nearby place suggestions, compact like upstream's place search list. */
-.visit-row__editor .suggestion { padding: .3rem .45rem; font-size: .75rem; align-items: center; }
-.visit-row__editor .suggestion b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.visit-row__editor .suggestion small { font-size: .65rem; }
-.visit-row__editor .suggestion > span:last-child { min-width: 0; }
-.visit-row__editor .visit-editor__suggestions { max-height: 9.5rem; }
 
 /* Points page */
 .filters { display: flex; flex-wrap: wrap; gap: .75rem 1rem; align-items: flex-end; }
@@ -336,7 +330,13 @@ body.debadged .brand, body.debadged .version-pill, body.debadged #version { disp
   .brand { font-size: 0; gap: 0; } /* just the logo; the name has no room beside the buttons */
   .brand__logo { width: 28px; height: 28px; }
 }
-.navbar { position: relative; z-index: 1500; } /* its menus and the status popover go over the map's own buttons */
+/* Keep all map controls, including the full timeline, below navigation menus. */
+#page-map { isolation: isolate; }
+.navbar { position: relative; z-index: 1500; }
+#user-list {
+  min-width: 0; max-width: calc(100vw - 2rem); max-height: calc(100dvh - 5rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere;
+}
 /* A trip on a narrow screen: the map above, then the details, all scrolling as one page. */
 @media (max-width: 900px) {
   #page-trips:has(.trip-page) { overflow-y: auto; }
@@ -538,7 +538,7 @@ a.vbars__col { text-decoration: none; cursor: pointer; }
 .sheet-grip { display: none; }
 
 /* Compact, peek and half show the day and its stops; search, tags, statistics and the day's tools are for "full". */
-:is(#panel[data-tl="compact"], #panel[data-tl="peek"], #panel[data-tl="half"]) :is(.timeline-rail, .timeline-day-header__actions, .timeline-day-modes, .timeline-day-footer, .timeline-range-head__meta) { display: none; }
+:is(#panel[data-tl="compact"], #panel[data-tl="peek"], #panel[data-tl="half"]) :is(.timeline-rail, .timeline-day-modes, .timeline-day-footer, .timeline-range-head__meta) { display: none; }
 :is(#panel[data-tl="compact"], #panel[data-tl="peek"], #panel[data-tl="half"]) .timeline-tab-content { padding: .5rem .5rem 0; gap: .4rem; }
 :is(#panel[data-tl="compact"], #panel[data-tl="peek"], #panel[data-tl="half"]) .panel-body { padding: 0; }
 :is(#panel[data-tl="compact"], #panel[data-tl="peek"], #panel[data-tl="half"]) .panel-header { padding: .5rem .75rem; }
@@ -809,7 +809,7 @@ a.vbars__col { text-decoration: none; cursor: pointer; }
   html.sheet-ui #panel.tl-sheet .journey-leg__verb { font-weight: 500; }
   html.sheet-ui #panel.tl-sheet .visit-row__title { font-size: 1rem; font-weight: 650; line-height: 1.25; }
   html.sheet-ui #panel.tl-sheet .visit-row__duration { font-size: .8rem; font-weight: 600; }
-  html.sheet-ui #panel.tl-sheet[data-tl="half"] :is(.visit-row__stats, .visit-row__points, .visit-row__address, .visit-edit-btn) { display: none; }
+  html.sheet-ui #panel.tl-sheet[data-tl="half"] :is(.visit-row__stats, .visit-row__points, .visit-row__address) { display: none; }
 
   /* an open journey is a line of numbers, not a form */
   html.sheet-ui #panel.tl-sheet .track-info-card { padding: .35rem .6rem .5rem; gap: .3rem; }
@@ -817,7 +817,7 @@ a.vbars__col { text-decoration: none; cursor: pointer; }
   html.sheet-ui #panel.tl-sheet .track-info-stats { font-size: .75rem; gap: .2rem .6rem; flex-wrap: wrap; }
 
   /* the full list: the stops and nothing but a one-line day heading above them */
-  html[data-dl="phone"] #panel.tl-sheet :is(.timeline-rail, .timeline-day-header__actions, .timeline-day-modes, .timeline-day-footer) { display: none; }
+  html[data-dl="phone"] #panel.tl-sheet :is(.timeline-rail, .timeline-day-modes, .timeline-day-footer) { display: none; }
   html.sheet-ui #panel.tl-sheet .timeline-day-header { padding-block: .1rem; }
   html.sheet-ui #panel.tl-sheet .timeline-day-header__summary { margin: 0; font-size: .75rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; text-align: center; }
   html.sheet-ui #panel.tl-sheet .timeline-day-header__top { gap: 0; }
@@ -848,7 +848,7 @@ a.vbars__col { text-decoration: none; cursor: pointer; }
 
   /* a stop is its name and how long: the numbers, groups, links and tags live in the editor.
      A stop that wants a look (suggested, not confirmed) shows as an open amber ring on the rail. */
-  html[data-dl="phone"] #panel.tl-sheet :is(.visit-row__stats, .visit-row__points, .visit-row__address, .group-chip, .visit-tag, .visit-edit-btn) { display: none; }
+  html[data-dl="phone"] #panel.tl-sheet :is(.visit-row__stats, .visit-row__points, .visit-row__address, .group-chip, .visit-tag) { display: none; }
   html[data-dl="phone"] #panel.tl-sheet .visit-row__meta:not(:has(.tz-local)) { display: none; }
   html.sheet-ui #panel.tl-sheet .visit-row--subdued { opacity: 1; }
   html.sheet-ui #panel.tl-sheet .visit-row--subdued .visit-status-dot { background: oklch(var(--b1)); box-shadow: inset 0 0 0 2px #f59e0b, 0 0 0 2px oklch(var(--b1)); width: 11px; height: 11px; }
@@ -1029,7 +1029,7 @@ html .replay-day-nav .replay-day-step { display: none; }
 #panel .visit-row:not(.visit-row--selected) :is(.visit-row__stats, .visit-row__points, .visit-row__address, .group-chip) { display: none; }
 #panel .visit-row:not(.visit-row--selected) .visit-row__meta:not(:has(.tz-local)) { display: none; }
 /* search, tags and the day's tools: behind the button */
-#panel[data-tools="off"] :is(.timeline-rail, .timeline-day-header__actions, .timeline-day-modes, .timeline-day-footer) { display: none; }
+#panel[data-tools="off"] :is(.timeline-rail, .timeline-day-modes, .timeline-day-footer) { display: none; }
 #panel[data-tools="on"] #panel-size { background: oklch(var(--p) / .14); color: oklch(var(--p)); }
 
 /* Classic's header: no title, just the way out and the tools button */
@@ -1141,8 +1141,6 @@ html[data-theme="dawarich-dark"] .maplibregl-ctrl-attrib-button, #map.map-dark .
 }
 .replay-point-counter { white-space: nowrap; }
 
-/* the visit editor's nearby places are part of the editor, not a second scroll area inside the list */
-.visit-row__editor .visit-editor__suggestions { max-height: none; overflow: visible; }
 
 /* times never break between the hour and AM/PM */
 .journey-leg__time, .visit-row__time, .gap-leg__time { white-space: nowrap; }
@@ -1165,12 +1163,13 @@ html[data-theme="dawarich-dark"] .maplibregl-ctrl-attrib-button, #map.map-dark .
 }
 
 /* ---- phone: the tools a stop and a day need, without hover ---- */
-/* the selected stop shows ✎ (rename, confirm, merge, notes, places) */
-html[data-dl="phone"] #panel.tl-sheet .visit-row--selected .visit-edit-btn { display: inline-flex; opacity: 1; width: 32px; height: 32px; align-items: center; justify-content: center; }
-html[data-dl="phone"] #panel.tl-sheet .visit-row--selected .visit-edit-btn svg { width: 16px; height: 16px; }
-/* the day's tools: select, day note, add a place */
-html[data-dl="phone"] #panel.tl-sheet .timeline-day-header__actions { display: flex; gap: 2px; }
-html[data-dl="phone"] #panel.tl-sheet .timeline-day-header__actions .timeline-day-action { width: 36px; height: 36px; }
+/* each stop shows ✎ (rename, confirm, merge, notes, places) */
+html[data-dl="phone"] #panel.tl-sheet .visit-row .visit-edit-btn {
+  display: inline-flex; width: 40px; height: 40px; margin: -4px -7px -4px -6px;
+  border: 0; background: transparent; opacity: .62;
+}
+html[data-dl="phone"] #panel.tl-sheet .visit-edit-btn:is(:focus-visible, :active, [aria-expanded="true"]) { opacity: 1; }
+html[data-dl="phone"] #panel.tl-sheet .visit-row .visit-edit-btn svg { width: 12px; height: 12px; }
 /* an open journey keeps its tools: show its points, replay, delete, and correct how it was made */
 html[data-dl="phone"] #panel.tl-sheet :is(.track-info-actions, .track-info-segments) { display: flex; }
 html[data-dl="phone"] #panel.tl-sheet .track-info-segments { display: block; }
@@ -1213,7 +1212,6 @@ html.sheet-ui #panel.tl-sheet[data-tl="full"] { --sheet-h: calc(100% - var(--doc
   html.sheet-ui #panel.tl-sheet .range-step { display: none; }
 
   /* half: the stops and nothing to manage them with */
-  html[data-dl="phone"] #panel.tl-sheet[data-tl="half"] .timeline-day-header__actions { display: none; }
 
   /* the tab's chevrons are easy to hit */
   html.sheet-ui #seek-tl, html.sheet-ui #seek-size { min-width: 44px; }
@@ -1339,3 +1337,202 @@ html.sheet-ui #panel.tl-sheet[data-tl="full"] { --sheet-h: calc(100% - var(--doc
 .track-info-vehicle__field { display: inline-flex; align-items: center; gap: .35rem; }
 .journey-leg__vehicle-icon { display: inline-block; vertical-align: -1px; }
 .veh-table td, .veh-table th { white-space: nowrap; }
+.card.mileage-page { width: 100%; box-sizing: border-box; padding: clamp(.85rem, 3vw, 1.5rem); max-width: 58rem; margin-inline: auto; }
+.mileage-heading, .mileage-controls, .mileage-overview header { display: flex; align-items: center; gap: .8rem; }
+.mileage-heading { margin-bottom: 1.25rem; }
+.mileage-report { container-type: inline-size; font-variant-numeric: tabular-nums; }
+.mileage-controls { align-items: end; flex-wrap: wrap; margin-bottom: 1rem; }
+.mileage-controls label { display: grid; gap: .25rem; font-size: .8rem; font-weight: 500; min-width: 0; }
+.mileage-controls input { width: 5.6rem; }
+.mileage-vehicle { flex: 1 1 12rem; }
+.mileage-vehicle select { width: 100%; min-width: 0; }
+.mileage-controls a { margin-left: auto; }
+.mileage-controls a[hidden] { display: none; }
+.mileage-overview { padding: 1rem; border-radius: 1rem; border: 1px solid oklch(var(--bc) / .1); background: linear-gradient(oklch(var(--p) / .06), transparent); margin-bottom: 1.4rem; }
+.mileage-overview header { justify-content: space-between; flex-wrap: wrap; }
+.mileage-report h3 { font-size: 1rem; font-weight: 650; margin: 0; }
+.mileage-months { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); margin: 1rem 0; }
+.mileage-months button { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; cursor: pointer; border: 0; background: transparent; padding: 0; font-family: inherit; gap: .35rem; font-size: .75rem; text-align: center; color: oklch(var(--bc) / .72); }
+.mileage-months span { display: flex; align-items: end; height: 6rem; background: oklch(var(--bc) / .045); width: 66%; max-width: 2.5rem; margin: auto; border-radius: .4rem; }
+.mileage-months i { width: 100%; min-height: 2px; border-radius: .4rem; background: oklch(var(--p) / .65); }
+.mileage-months button:is(:hover, [aria-pressed=true]) { color: oklch(var(--p)); font-weight: bold; }
+.mileage-months button:is(:hover, [aria-pressed=true]) i { background: oklch(var(--p)); }
+.mileage-months button[aria-pressed=true] span { outline: 1px solid currentColor; outline-offset: 2px; }
+.mileage-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: .5rem; border-top: 1px solid oklch(var(--bc) / .1); padding-top: .9rem; }
+.mileage-metrics b { display: block; font-size: clamp(1rem, 4cqi, 1.6rem); letter-spacing: -.03em; }
+.mileage-metrics span, .mileage-report small { font-size: .8rem; opacity: .72; }
+.mileage-log { margin-top: .6rem; }
+.mileage-log a { text-decoration: none; color: inherit; display: flex; align-items: center; gap: .75rem; padding: .85rem 0; border-top: 1px solid oklch(var(--bc) / .1); font-size: .9rem; overflow-wrap: anywhere; }
+.mileage-log a:hover { color: oklch(var(--p)); }
+.mileage-log a :is(span, small, b) { text-decoration: none; }
+.mileage-route { flex: 1; }
+.mileage-route svg { display: inline-block; vertical-align: middle; opacity: .6; }
+.mileage-amount { text-align: right; }
+.mileage-log small { display: block; margin-top: .15rem; }
+@container (max-width: 26rem) {
+  .mileage-vehicle { flex-basis: 100%; }
+  .mileage-controls { gap: .4rem; }
+  .mileage-controls a { padding-inline: .4rem; }
+  .mileage-controls input { width: 4.9rem; }
+  .mileage-overview { padding: .7rem; }
+  .mileage-months button { font-size: .64rem; }
+  .mileage-months span { height: 4rem; }
+  .mileage-metrics span, .mileage-report small { font-size: .72rem; }
+  .mileage-log a { font-size: .82rem; gap: .4rem; }
+  .mileage-log a > svg { display: none; }
+}
+
+/* Trip and visit correction dialogs */
+.modal-box.correction { display: grid; gap: .8rem; overflow-y: auto; }
+.correction label { font-size: .875rem; cursor: pointer; }
+.correction label > :is(select, input[type="search"]) { display: block; width: 100%; margin-top: .25rem; }
+.correction [data-matches] { margin: .65rem 0; font-size: .8rem; }
+.correction [data-matches] label { padding: .35rem 0; }
+.correction .suggestion small { display: block; }
+.correction [role="alert"]:empty { display: none; }
+
+
+/* Visit actions and nearby search */
+.day-menu.btn { display: inline-flex; flex: none; width: 36px; height: 36px; color: oklch(var(--bc) / .7); box-shadow: none; }
+[data-selection-mode="true"] .day-menu.btn { color: oklch(var(--p)); background: oklch(var(--p) / .14); }
+#panel .visit-row .visit-edit-btn { opacity: .7; }
+#panel .visit-row .visit-edit-btn:is(:hover, :focus-visible, [aria-expanded="true"]) { opacity: 1; }
+@media (max-width: 768px) {
+  /* The sheet reserves its first line for the date. Keep the menu in that line. */
+  html.sheet-ui #panel.tl-sheet[data-tl="half"] .timeline-day-header__top {
+    position: absolute; inset: 2px 8px auto; z-index: 3; padding: 0;
+  }
+  html.sheet-ui #panel.tl-sheet[data-tl="half"] .timeline-day-header__nav {
+    position: static; padding-left: 36px;
+  }
+  html.sheet-ui #panel.tl-sheet[data-tl="full"] .timeline-day-header:not(.timeline-day-header--range) {
+    position: static; padding: 0; margin: 0; min-height: 0; border: 0;
+  }
+  html.sheet-ui #panel.tl-sheet[data-tl="full"] .timeline-day-header__top .day-menu {
+    position: absolute; top: 8px; right: 50px; z-index: 3;
+  }
+  html.sheet-ui[data-range="0"] #map-wrap[data-sheet="full"] .map-period { max-width: calc(100% - 98px); }
+  #panel .visit-row__stats,
+  #sheet-controls .replay-step-btn { display: none !important; }
+  #panel .visit-row__title > span { white-space: normal; overflow-wrap: anywhere; }
+  #panel .timeline-day-header__summary { display: none !important; }
+  #panel.tl-sheet .journey-leg__summary { flex-wrap: wrap; white-space: normal; }
+}
+/* The same action list fits a compact desktop dialog and a phone sheet. */
+.action-sheet .modal-box {
+  display: block; width: min(calc(100% - 2rem), 27rem); padding: .875rem;
+  overflow-wrap: anywhere; overscroll-behavior: contain;
+}
+@media (max-width: 768px) {
+  .action-sheet.modal { align-items: end; }
+  .action-sheet .modal-box {
+    width: min(100%, 32rem); max-height: calc(100dvh - 1rem - env(safe-area-inset-top));
+    border-radius: 1rem 1rem 0 0; padding: .75rem .875rem max(.25rem, env(safe-area-inset-bottom));
+  }
+}
+.action-sheet header { display: flex; align-items: center; gap: .55rem; margin-bottom: .625rem; }
+.action-sheet header > div { flex: 1; min-width: 0; }
+.sheet-title { display: flex; align-items: center; gap: .25rem; min-width: 0; }
+.sheet-title h3 { overflow-wrap: anywhere; }
+.action-sheet h3 { margin: 0; font-size: 1rem; line-height: 1.25; font-weight: 650; letter-spacing: -.015em; }
+.action-sheet header p, .sheet-action small {
+  display: block; margin: .1rem 0 0; color: oklch(var(--bc) / .7); font-size: .75rem; line-height: 1.25; font-weight: 400;
+}
+.sheet-symbol, .action-sheet [data-close] {
+  flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%;
+}
+.action-sheet .icon { width: 1.05rem; height: 1.05rem; }
+.sheet-symbol { color: oklch(var(--p)); background: oklch(var(--p) / .13); }
+.action-sheet [data-close] { border: 0; padding: 0; background: oklch(var(--bc) / .07); cursor: pointer; }
+.sheet-place-stats {
+  flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%;
+  color: oklch(var(--bc) / .75); text-decoration: none;
+}
+.action-sheet header [data-close] { width: 44px; height: 44px; }
+.sheet-action {
+  display: flex; align-items: center; gap: .75rem; width: 100%; min-height: 44px; padding: .45rem .65rem;
+  font-size: .875rem; font-weight: 500; line-height: 1.35; text-align: left; text-decoration: none;
+  cursor: pointer; border: 0; border-radius: .65rem; background: transparent;
+}
+.sheet-actions { border-top: 1px solid oklch(var(--bc) / .12); padding-top: .25rem; }
+.sheet-action .icon { width: 1.15rem; height: 1.15rem; }
+.sheet-action:not(.text-error) .icon { color: oklch(var(--bc) / .68); }
+.sheet-action:not(.text-error) + .text-error { margin-top: .25rem; position: relative; }
+.sheet-action:not(.text-error) + .text-error::before {
+  content: ""; position: absolute; top: -.125rem; inset-inline: 0; border-top: 1px solid oklch(var(--bc) / .12);
+}
+[data-theme="dawarich"] .sheet-action.text-error { color: #bd2929; }
+[data-theme="dawarich-dark"] .sheet-action.text-error { color: #ff8383; }
+.action-sheet :is(.sheet-action,.sheet-place-stats,[data-close]):active { background: oklch(var(--bc) / .1); }
+@media (hover: hover) {
+  .action-sheet :is(.sheet-action,.sheet-place-stats,[data-close]):hover { background: oklch(var(--bc) / .08); }
+}
+.action-sheet :focus-visible { outline: 2px solid oklch(var(--p)); outline-offset: 2px; }
+.action-sheet .sheet-action--primary {
+  margin-block: .25rem; font-weight: 650; color: oklch(var(--p)); background: oklch(var(--p) / .12);
+}
+.action-sheet .sheet-action--primary .icon { color: inherit; }
+.action-sheet .sheet-action--primary:is(:hover, :active) { background: oklch(var(--p) / .19); }
+.visit-row__title .visit-row__stats {
+  display: inline-grid; place-items: center; width: 2rem; height: 2rem; padding: 0;
+  color: oklch(var(--bc) / .65); background: transparent;
+}
+.visit-row__title:has(.visit-row__stats) > span { flex: 0 1 auto; }
+.visit-row__stats .icon { width: 1rem; height: 1rem; }
+@media (max-width: 768px) {
+  #panel .visit-row__title .visit-row__stats { display: none !important; }
+}
+.picker-tools { display: flex; align-items: center; gap: .5rem; }
+.picker-tools .btn { flex: 1; min-height: 2.5rem; }
+.place-picker summary { display: flex; width: 100%; align-items: center; font-size: .9rem; min-height: 44px; cursor: pointer; }
+.place-picker summary::after { content: "+"; margin-left: auto; }
+.place-picker details[open] > summary::after { content: "−"; }
+dialog.place-picker { bottom: auto; margin: 0; max-height: 100dvh; }
+.place-picker .correction { display: flex; flex-direction: column; max-height: min(46rem, 98%); width: min(34rem, 98%); padding: .9rem; gap: .5rem; overflow: hidden; }
+.place-picker .picker-body { display: grid; grid-template-columns: minmax(0,1fr); grid-auto-rows: max-content; min-height: 0; gap: .45rem; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.picker-current {
+  display: grid; gap: .15rem; padding: .55rem .7rem; border-radius: .55rem; background: oklch(var(--bc) / .06);
+}
+.picker-current :is(span, small) { color: oklch(var(--bc) / .72); font-size: .75rem; }
+.picker-current strong { font-size: .9rem; font-weight: 650; }
+.picker-matches { display: grid; gap: .45rem; grid-template-columns: minmax(0, 1fr); }
+.place-picker .modal-action { margin-top: 0; padding-bottom: env(safe-area-inset-bottom); }
+.place-picker .correction > :not(.picker-body) { flex: none; }
+.place-picker [data-choice], .place-picker [role=alert] { overflow-wrap: anywhere; max-height: 3em; overflow: auto; }
+.place-picker [data-results] { display: flex; flex-direction: column; gap: .375rem; max-height: 15rem; overflow: auto; padding: .2rem; }
+.place-picker [data-results] button {
+  display: block; flex: none; width: 100%; min-width: 0; min-height: 44px; text-align: left; padding: .55rem .7rem;
+  border: 1px solid oklch(var(--bc) / .18); border-radius: .55rem; font-size: .9rem;
+  line-height: 1.35; color: oklch(var(--bc)); background: oklch(var(--b1)); cursor: pointer;
+}
+.place-picker [data-results] b, .place-picker [data-results] small { display: block; overflow-wrap: anywhere; }
+.place-picker [data-results] b { font-weight: 600; }
+.place-picker [data-results] small { margin-top: .1rem; color: oklch(var(--bc) / .72); }
+.place-picker [data-results] button:hover { background: oklch(var(--b2)); }
+.place-picker :is([data-results] button,[data-undo])[aria-pressed=true] {
+  border-color: oklch(var(--p)); box-shadow: inset 0 0 0 1px oklch(var(--p)); background: oklch(var(--p) / .12);
+}
+.place-picker :is(button,input,summary):focus-visible { outline: 2px solid oklch(var(--p)); outline-offset: 1px; }
+.place-picker [role=status]:empty, .place-picker [data-history]:empty, .place-picker [data-results]:empty { display: none; }
+.place-picker [data-choice] { color: oklch(var(--bc) / .75); }
+.place-picker [data-scope] label { display: block; padding: .45rem 0; }
+.place-picker [data-matches] { max-height: none; }
+.place-picker [data-preview] { height: 13rem; border-radius: .55rem; background: oklch(var(--b2)); }
+@media (min-width: 769px) {
+  .place-picker:has([data-preview]:not([hidden])) .correction { width: min(56rem, calc(100% - 2rem)); }
+  .picker-matches:has([data-preview]:not([hidden])) { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  .place-picker [data-preview] { height: clamp(15rem, 40dvh, 22rem); }
+  .picker-matches:has([data-preview]:not([hidden])) [data-results] { max-height: clamp(15rem, 40dvh, 22rem); }
+}
+.place-picker .maplibregl-ctrl-bottom-right { margin-bottom: 0 !important; }
+.candidate-pin, .recorded-pin { border-radius: 50%; background: #154c97; color: white; border: 2px solid white; box-shadow: 0 1px 4px #0005; }
+.candidate-pin { width: 32px; height: 32px; cursor: pointer; }
+.candidate-pin[aria-pressed=true] { background: #00634f; z-index: 1; }
+.recorded-pin { background: #de4524; width: 16px; height: 16px; pointer-events: none; }
+
+.point-popup .maplibregl-popup-content {
+  max-height: min(46dvh, 30rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.point-popup [data-point] input { display: block; width: 100%; min-width: 0; }

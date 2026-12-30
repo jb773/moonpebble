@@ -4,7 +4,7 @@
 // colors Home Assistant has applied to its own page and follow it when you switch theme or when it
 // changes with the time of day. Anywhere that is not possible (a direct link, another origin) it
 // follows the system's light/dark setting instead.
-import { store } from "./util.js"
+import { store, storageError } from "./util.js"
 
 export const LIGHT = "dawarich", DARK = "dawarich-dark"
 
@@ -25,7 +25,7 @@ export function migrateLegacyTheme() {
   try {
     if (store.get("themeMode", null) !== null || localStorage.getItem("bc.themeMigrated")) return
     const old = localStorage.getItem("bc.theme")
-    store.set("themeMode", old === DARK ? "dark" : old === LIGHT ? "light" : "auto")
+    if (!store.set("themeMode", old === DARK ? "dark" : old === LIGHT ? "light" : "auto")) return
     localStorage.setItem("bc.themeMigrated", "1")
   } catch {}
 }
@@ -100,9 +100,10 @@ export function applyThemeNow() {
 }
 
 export function setThemeMode(mode) {
-  store.set("themeMode", mode)
+  if (!store.set("themeMode", mode)) return storageError()
   applyThemeNow()
   document.dispatchEvent(new CustomEvent("theme:mode")) // the navbar icon and menu follow the choice
+  return true
 }
 
 /** Follow changes for as long as the page is open. fn(theme) is called when the look changes. */

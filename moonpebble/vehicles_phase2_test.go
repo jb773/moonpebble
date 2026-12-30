@@ -390,7 +390,9 @@ func TestVehicleBackupKeepsCorrectionsAndWhoUsuallyDrives(t *testing.T) {
 	f := newPhase2Fixture(t)
 	f.st.CreateUser("Ben", "person.ben", "")
 	v, _ := f.st.Vehicle(f.car)
-	v.People = []VehiclePerson{{UserID: f.u.ID, Role: "drives"}, {UserID: 2, Role: "rides"}}
+	enabled := true
+	v.NoRideAlong = true
+	v.People = []VehiclePerson{{UserID: f.u.ID, Role: "drives"}, {UserID: 2, Role: "rides", RideAlong: &enabled}}
 	if _, err := f.st.SaveVehicle(*v); err != nil {
 		t.Fatal(err)
 	}
@@ -419,6 +421,9 @@ func TestVehicleBackupKeepsCorrectionsAndWhoUsuallyDrives(t *testing.T) {
 	}
 	if car == nil || car.Slug != "highlander" || len(car.People) != 2 {
 		t.Fatalf("vehicles after restore: %+v", vs)
+	}
+	if !car.NoRideAlong || car.allowsRideAlong(1) || !car.allowsRideAlong(2) {
+		t.Fatalf("GPS passenger preferences after restore: %+v", car)
 	}
 	roles := map[int64]string{}
 	for _, p := range car.People {

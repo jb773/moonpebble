@@ -23,5 +23,9 @@ categories, live mode, and *Reset to defaults*. *Settings → General → Basema
 map URL (vector, raster or a style URL) with *Fill gaps with the default basemap*, and the distance unit is
 there too. These are remembered by the browser.
 
+The first day of the week, date and time formats, font and other display preferences stay in
+this browser across app updates. Use the same site address and browser profile. Clearing site
+data or switching between Home Assistant and a direct address can bring back the defaults.
+
 Not here, because the features are out: e-mail digests, language, family sharing,
 Immich/PhotoPrism/Teslamate/AirTrail, webhooks, two-factor, API keys, and the fog of war.

@@ -14,13 +14,16 @@ import (
 // it when the journey switched vehicles, as a CSV for a spreadsheet, a tax return or a business mileage claim.
 
 type mileageRow struct {
-	Start, End int64
-	From, To   string
-	DistanceM  float64
-	Vehicle    string
-	VehicleID  int64
-	Seat       string
-	Mode       string
+	Start     int64   `json:"start"`
+	End       int64   `json:"end"`
+	From      string  `json:"from"`
+	To        string  `json:"to"`
+	DistanceM float64 `json:"distance_m"`
+	Vehicle   string  `json:"-"`
+	VehicleID int64   `json:"-"`
+	Seat      string  `json:"seat"`
+	Mode      string  `json:"mode"`
+	RideAlong bool    `json:"ride_along,omitempty"`
 }
 
 // mileageFilter says which rows a log keeps.
@@ -52,12 +55,13 @@ func mileageRowsOfDay(day DaySummary, cat *vehicleCatalog, f mileageFilter, addr
 			continue
 		}
 		type group struct {
-			vehicle  int64
-			role     string
-			start    int64
-			end      int64
-			dist     float64
-			modeTime map[string]int64
+			vehicle   int64
+			role      string
+			start     int64
+			end       int64
+			dist      float64
+			rideAlong bool
+			modeTime  map[string]int64
 		}
 		var gs []*group
 		for _, sg := range e.Segments {
@@ -67,10 +71,11 @@ func mileageRowsOfDay(day DaySummary, cat *vehicleCatalog, f mileageFilter, addr
 			if n := len(gs); n > 0 && gs[n-1].vehicle == sg.Vehicle && gs[n-1].role == sg.VehicleRole {
 				g := gs[n-1]
 				g.end, g.dist = max(g.end, sg.End), g.dist+sg.DistanceM
+				g.rideAlong = g.rideAlong || sg.VehicleFrom == "ride_along"
 				g.modeTime[sg.Mode] += sg.End - sg.Start
 				continue
 			}
-			gs = append(gs, &group{vehicle: sg.Vehicle, role: sg.VehicleRole, start: sg.Start, end: sg.End, dist: sg.DistanceM,
+			gs = append(gs, &group{rideAlong: sg.VehicleFrom == "ride_along", vehicle: sg.Vehicle, role: sg.VehicleRole, start: sg.Start, end: sg.End, dist: sg.DistanceM,
 				modeTime: map[string]int64{sg.Mode: sg.End - sg.Start}})
 		}
 		for gi, g := range gs {
@@ -80,7 +85,7 @@ func mileageRowsOfDay(day DaySummary, cat *vehicleCatalog, f mileageFilter, addr
 			if g.start < f.From || f.To > 0 && g.start >= f.To {
 				continue
 			}
-			r := mileageRow{Start: g.start, End: g.end, DistanceM: g.dist, VehicleID: g.vehicle, Seat: g.role}
+			r := mileageRow{Start: g.start, End: g.end, DistanceM: g.dist, VehicleID: g.vehicle, Seat: g.role, RideAlong: g.rideAlong}
 			if g.vehicle == otherVehicleID {
 				r.Vehicle = otherVehicleName
 			} else if v, ok := cat.vehicles[g.vehicle]; ok {
@@ -160,6 +165,14 @@ func mileageTime(raw string, loc *time.Location, endOfDay bool) (int64, error) {
 }
 
 func (s *Server) handleExportMileage(w http.ResponseWriter, r *http.Request) {
+	s.serveMileage(w, r, true)
+}
+
+func (s *Server) handleMileage(w http.ResponseWriter, r *http.Request) {
+	s.serveMileage(w, r, false)
+}
+
+func (s *Server) serveMileage(w http.ResponseWriter, r *http.Request, export bool) {
 	u := s.userParam(r)
 	if u == nil {
 		httpErr(w, 400, fmt.Errorf("user required"))
@@ -186,6 +199,15 @@ func (s *Server) handleExportMileage(w http.ResponseWriter, r *http.Request) {
 		}
 		f.One, f.Vehicle = true, id
 	}
+	if !export {
+		year, err := strconv.Atoi(q.Get("year"))
+		if !f.One || err != nil || year < 1971 || year > 9999 {
+			httpErr(w, 400, fmt.Errorf("vehicle and year required"))
+			return
+		}
+		q.Set("from", fmt.Sprintf("%04d-01-01", year))
+		q.Set("to", fmt.Sprintf("%04d-12-31", year))
+	}
 	var err error
 	if f.From, err = mileageTime(q.Get("from"), loc, false); err != nil {
 		httpErr(w, 400, err)
@@ -211,10 +233,17 @@ func (s *Server) handleExportMileage(w http.ResponseWriter, r *http.Request) {
 		}
 		return ""
 	}
-	var rows []mileageRow
+	rows := []mileageRow{}
 	for _, d := range s.dataDays(*u, from, to, loc) {
+		if r.Context().Err() != nil {
+			return
+		}
 		day := cachedUserDay(s.st, *u, d, loc, s.cfg.Timeline, zones)
 		rows = append(rows, mileageRowsOfDay(day, cat, f, address)...)
+	}
+	if !export {
+		writeJSON(w, rows)
+		return
 	}
 	unit := "km"
 	if s.cfg.DistanceUnit == "mi" {
